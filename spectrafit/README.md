@@ -38,6 +38,8 @@ SpectraFit also appears in napari under *Plugins → SpectraFit*.
 
 **Windows** (Windows 10 or 11, 64-bit)
 
+For a short guide to installation and your first analysis, see [SpectraFit for Windows](https://github.com/HyperProbe/SpectraFit/blob/main/spectrafit/README-Windows.md) (online). No coding is needed.
+
 1. Download `SpectraFit-<version>-windows-x64-setup.exe` from the [latest release](https://github.com/HyperProbe/SpectraFit/releases/latest). If your browser asks whether to keep the file, choose *Keep*.
 2. Double-click the downloaded file. Windows may show a blue box saying *Windows protected your PC*, because the installer does not carry a digital signature yet. Click *More info*, then *Run anyway*.
 3. Click through the installer. It installs SpectraFit for your user account only and needs no administrator rights. Everything it needs, including Python, is included.
