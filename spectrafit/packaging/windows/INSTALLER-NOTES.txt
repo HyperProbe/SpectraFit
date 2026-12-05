@@ -1,17 +1,17 @@
-SpectraFit for Windows x64
+Welcome to SpectraFit for Windows
 
-This installs SpectraFit for your Windows user account. Python is included.
-Close SpectraFit before installing, updating or uninstalling it.
+SpectraFit turns hyperspectral measurements into molecular maps using a
+graphical interface. You do not need to install Python or write any code.
 
-The default application location is %LOCALAPPDATA%\Programs\SpectraFit.
-Logs and custom chromophores are stored in %LOCALAPPDATA%\SpectraFit.
-Uninstalling removes installed application files and its shortcuts. It keeps
-your analysis results, saved settings and custom chromophore library.
+Close SpectraFit before continuing. Follow the installation steps, then
+open SpectraFit from the Windows Start menu.
 
-This research build is unsigned. It has been verified on the development PC.
-Testing on a fresh Windows desktop and additional graphics configurations is
-a documented next step. The separate validation kit supports those tests.
+To begin, load your measurement and work through the five tabs from left
+to right: Data, Reference, Model, Chromophores and Run. If your lab supplied
+a settings file, use Load settings to open it.
 
-After installation, open SpectraFit from the Start menu. The User guide button
-opens the bundled offline guide. For command-line use, open a terminal in the
-application folder and run SpectraFit-cli.exe.
+The User guide button opens detailed instructions, even without an
+internet connection.
+
+You choose where to save your analysis results. Removing SpectraFit later
+keeps your saved results, settings and added chromophores.
