@@ -168,7 +168,7 @@ def make_cube(shape=(64, 64), wavelengths: Optional[np.ndarray] = None,
             scat = scat - scattering_scale * a0 * r ** (-b0)
     else:
         scat = 0.0
-    A = PL * (absorb + scat)
+    A = PL * absorb + scat  # the pathlength multiplies absorption only, as in spectrafit.model
     if absolute:
         truth["offset"] = offset + 0.05 * np.stack([_blob(shape, rng) for _ in range(T)])
         A = A + truth["offset"][..., None]

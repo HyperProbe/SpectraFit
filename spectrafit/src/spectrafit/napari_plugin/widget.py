@@ -384,17 +384,9 @@ class SpectraFitWidget(QWidget):
         self.dark_row = _browse_row(self.dark_edit, lambda: self._browse_into(self.dark_edit, "*.mat *.hdr"))
         form.addRow("White reference", self.white_row)
         form.addRow("Dark reference", self.dark_row)
-        self.offset_auto = QCheckBox("automatic")
-        self.offset_auto.setToolTip("0.1 for raw data (as in the HELICOID pipeline), 0 for reflectance data")
-        self.offset_auto.setChecked(True)
-        self.offset_spin = _dspin(-1, 10, 0.1, 0.01, 4)
-        self.offset_auto.toggled.connect(self._update_visibility)
-        orow = QWidget()
-        ol = QHBoxLayout(orow)
-        ol.setContentsMargins(0, 0, 0, 0)
-        ol.addWidget(self.offset_auto)
-        ol.addWidget(self.offset_spin)
-        form.addRow("Offset added to R", orow)
+        # data.normalisation_offset has no control: it is 0 unless an older settings file sets it, and then
+        # it is kept (so such a file still reproduces its results) with a warning in the run notes
+        self._norm_offset = None
         self.binning = _ispin(1, 32, 4)
         self.binning.setToolTip("Averages n×n pixels. 4 turns 2048×2048 into 512×512: 16× faster and less noisy.")
         form.addRow("Binning (n×n)", self.binning)
@@ -1070,7 +1062,7 @@ class SpectraFitWidget(QWidget):
         self.lambda0 = _dspin(100, 3000, 500, 10, 1, " nm")
         af.addRow("Scattering factor 1/(1−g)", self.scat_scale)
         af.addRow("λ0 of a·(λ/λ0)^−b", self.lambda0)
-        self.abs_offset = QCheckBox("fit a constant offset (no reference)")
+        self.abs_offset = QCheckBox("fit a constant offset (no reference, δ-P1 reflectance model)")
         self.abs_offset.setChecked(True)
         af.addRow(self.abs_offset)
         self.solver_method = _combo(["Fast (whole image)", "Exact (scipy, pixel by pixel — slow)"], ["fast", "exact"])
@@ -1709,7 +1701,7 @@ class SpectraFitWidget(QWidget):
         d.is_reflectance = self.kind_combo.currentData() == "refl"
         d.white_reference = self.white_edit.text().strip() or None
         d.dark_reference = self.dark_edit.text().strip() or None
-        d.normalisation_offset = None if self.offset_auto.isChecked() else self.offset_spin.value()
+        d.normalisation_offset = self._norm_offset
         d.binning = self.binning.value()
         d.crop = list(self._crop) if self._crop else None
         fr = self.frames_edit.text().replace(";", ",").strip()
@@ -1809,9 +1801,7 @@ class SpectraFitWidget(QWidget):
         _set_combo_data(self.kind_combo, "refl" if d.is_reflectance else "raw")
         self.white_edit.setText(d.white_reference or "")
         self.dark_edit.setText(d.dark_reference or "")
-        self.offset_auto.setChecked(d.normalisation_offset is None)
-        if d.normalisation_offset is not None:
-            self.offset_spin.setValue(d.normalisation_offset)
+        self._norm_offset = d.normalisation_offset
         self.binning.setValue(int(d.binning))
         self._crop = list(d.crop) if d.crop else None
         self.crop_label.setText("whole image" if not self._crop else
@@ -2019,7 +2009,6 @@ class SpectraFitWidget(QWidget):
         raw = self.kind_combo.currentData() == "raw"
         self.white_row.setEnabled(raw)
         self.dark_row.setEnabled(raw)
-        self.offset_spin.setEnabled(not self.offset_auto.isChecked())
         self.wl_row.setVisible(self.wl_mode.currentData() == "startstep")
         t = self.ref_type.currentData()
         self.ref_pixel_box.setVisible(t == "pixel")
@@ -2027,7 +2016,8 @@ class SpectraFitWidget(QWidget):
         self.ref_file_box.setVisible(t == "file")
         ts = self.data is not None and self.data.n_frames > 1
         self.ref_frame_box.setVisible(t == "frame" or (ts and t in ("pixel", "roi")))
-        self.ref_type.setToolTip({"none": "Fit the absolute attenuation −ln R (concentrations ≥ 0)",
+        self.ref_type.setToolTip({"none": "Fit the absolute attenuation −ln R (concentrations ≥ 0); "
+                                          "only with the δ-P1 reflectance model",
                                   "pixel": "Changes relative to one pixel", "roi": "Changes relative to the mean of a region",
                                   "file": "Changes relative to a reflectance spectrum from a file",
                                   "frame": "Time series: each pixel compared with itself in earlier frame(s)"}.get(t, ""))
@@ -2048,13 +2038,22 @@ class SpectraFitWidget(QWidget):
         self.grid_bin_label.setVisible(grid)
         hints = {
             "no_scattering": "ΔA = PL · M Δc. Fast and linear; ignores scattering changes.",
-            "fixed_b": "ΔA = PL · (M Δc + s·Δa·(λ/λ0)^−b) with b fixed: only the scattering amplitude change Δa is fitted. Linear and fast.",
-            "free_scattering": "ΔA = PL · (M Δc + s·[a(λ/λ0)^−b − a0(λ/λ0)^−b0]): scattering amplitude a and power b are fitted per pixel (as in the paper code).",
+            "fixed_b": "ΔA = PL · M Δc + s·Δa·(λ/λ0)^−b with b fixed: only the scattering amplitude change Δa is fitted "
+                       "(an empirical scattering term; the pathlength applies to absorption only). Linear and fast.",
+            "free_scattering": "ΔA = PL · M Δc + s·[a(λ/λ0)^−b − a0(λ/λ0)^−b0]: scattering amplitude a and power b are "
+                               "fitted per pixel (an empirical scattering term; the pathlength applies to absorption only).",
             DELTA_P1_MODEL: "ΔA = A(μa, μs′) − A(reference): the δ-P1 diffuse reflectance of each pixel, with μa = Σ c·spectrum "
                             "and μs′ = a(λ/λ0)^−b. Non-linear; each pixel gets its own pathlength. The reference is "
                             "taken as baseline tissue (baselines in tab 4, tissue optics below).",
         }
-        self.model_hint.setText(hints[mode] + ("" if t != "none" else "  No reference: absolute A = −ln R, concentrations ≥ 0."))
+        if t != "none":
+            extra = ""
+        elif dp1_model:
+            extra = "  No reference: absolute A = −ln R, concentrations ≥ 0."
+        else:
+            extra = ("  ⚠ Not available without a reference: this model needs a reference (tab 2). "
+                     "Without one, use the δ-P1 reflectance model.")
+        self.model_hint.setText(hints[mode] + extra)
         pm = self.pl_mode.currentData()
         self.pl_box.setTitle("Tissue optics (the pathlength follows from the model)" if dp1_model else "Optical pathlength")
         self.pl_mode.setVisible(not dp1_model)

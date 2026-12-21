@@ -51,7 +51,7 @@ REMOVED_PATHLENGTH_MODES = ("delta_p1_pixelwise", "jacques_pixelwise",
                             "pixelwise_delta_p1_from_unitary", "pixelwise_jacques_from_unitary")
 REFERENCE_TYPES = ("none", "pixel", "roi", "file", "frame")
 REFERENCE_LABELS = {
-    "none": "None (absolute attenuation)",
+    "none": "None (absolute attenuation, δ-P1 reflectance model only)",
     "pixel": "Single pixel",
     "roi": "Mean of a region",
     "file": "Spectrum from a file",
@@ -79,8 +79,9 @@ class DataSettings:
     use whiteReference/darkReference files next to the cube when they exist (HELICOID layout)."""
     dark_reference: Optional[str] = None
     normalisation_offset: Optional[float] = None
-    """Added to the reflectance before taking the log. Empty = 0.1 for raw data
-    (as in the HELICOID pipeline), 0 for reflectance data."""
+    """Added to the reflectance before taking the log. Empty or 0 = nothing is added (the default). Kept only
+    so that settings files of earlier versions (which added 0.1 to raw data, as the HELICOID pipeline does)
+    still run; any non-zero value distorts the attenuation and the run notes warn about it."""
     min_reflectance: Optional[float] = None
     """Zero or negative reflectance values are replaced by this, to avoid the log of zero.
     Empty = 0.01 for raw data (HELICOID pipeline), 0.001 for reflectance data (Biopsy pipeline)."""
@@ -291,6 +292,11 @@ class Config:
         if self.pathlength.mode == "table_file" and self.model.mode != DELTA_P1_MODEL:
             _check(bool(self.pathlength.file), "pathlength.file is required for mode 'table_file'")
         _check(int(self.solver.max_iterations) >= 1, "solver.max_iterations must be 1 or larger")
+        _check(self.reference.type != "none" or self.model.mode == DELTA_P1_MODEL,
+               "Fitting without a reference (absolute attenuation) is only available with the δ-P1 reflectance "
+               f"model (model.mode: {DELTA_P1_MODEL}). The Beer–Lambert models describe changes relative to a "
+               "reference: their pathlength is the differential pathlength ∂A/∂μa, which does not describe the "
+               "absolute attenuation. Choose a reference, or the δ-P1 reflectance model.")
         if self.model.mode == DELTA_P1_MODEL:
             t = self.pathlength.tissue
             _check(0.0 <= t.g < 1.0, "pathlength.tissue.g (anisotropy) must be in [0, 1)")
