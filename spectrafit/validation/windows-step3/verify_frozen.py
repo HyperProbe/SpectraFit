@@ -119,7 +119,7 @@ def verify(report):
                 np.testing.assert_allclose(actual[name], expected[name], rtol=1e-6, atol=1e-8, equal_nan=True)
                 if name != "wavelengths":
                     finite = np.isfinite(actual[name]) & np.isfinite(expected[name])
-                    differences[name] = float(np.max(np.abs(actual[name][finite] - expected[name][finite])))
+                    differences[name] = float(np.max(np.abs(actual[name][finite] - expected[name][finite]), initial=0.0))
         info = json.loads((output / "fit_info.json").read_text(encoding="utf-8"))
         if cores == 2:
             assert any("2 processor cores" in note for note in info["notes"])

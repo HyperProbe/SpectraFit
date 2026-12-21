@@ -121,7 +121,7 @@ def gui(settings, baseline, output):
                             for name, values in result.maps.items():
                                 np.testing.assert_allclose(values, expected[name], rtol=1e-6, atol=1e-8, equal_nan=True)
                                 finite = np.isfinite(values) & np.isfinite(expected[name])
-                                differences[name] = float(np.max(np.abs(values[finite] - expected[name][finite])))
+                                differences[name] = float(np.max(np.abs(values[finite] - expected[name][finite]), initial=0.0))
                         report["max_absolute_difference_vs_step1"] = differences
                         report["fit_seconds"] = result.timing_s
                         report["notes"] = result.notes
