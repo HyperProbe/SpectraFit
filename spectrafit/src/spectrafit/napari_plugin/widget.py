@@ -2162,7 +2162,9 @@ class SpectraFitWidget(QWidget):
             "gray_matter_table": "Measured gray-matter pathlength curve (450–950 nm).",
             "table_file": "Your own curve: two columns, wavelength (nm) and pathlength (cm).",
             "delta_p1": "From baseline tissue optics: μa = Σ baseline·spectrum, μs′ = a(λ/500)^−b.",
-            "jacques": "From baseline tissue optics with the Jacques model.",
+            "jacques": "From baseline tissue optics with the Jacques model (μa and μs′ as for δ-P1). Each parameter set "
+                       "was fitted for its own anisotropy and refractive index, so g and n are not used. 'blood vessel' "
+                       "is meant for blood-like optics (μs′/μa ≈ 0.3–30).",
         }
         self.pl_hint.setText(
             "Baseline tissue: μs′ = a(λ/500 nm)^−b in cm⁻¹, anisotropy g and refractive index n. It is the reference "

@@ -840,3 +840,41 @@ def test_one_anisotropy_sets_the_scattering_factor(tmp_path):
     res = run(run_cfg)
     assert res.problem.scattering_scale == 10.0
     assert any("tissue anisotropy is g = 0.85" in n for n in res.notes)
+
+
+def test_jacques_blood_vessel_log_form_matches_original():
+    """The 'blood vessel' set, rewritten as a logarithm, gives the original formula's pathlengths."""
+    from spectrafit import _pathlength_formulas as F
+    from spectrafit.config import PathlengthSettings
+    from spectrafit.pathlength import _dA_dmua
+
+    rng = np.random.default_rng(4)
+    mu_a = 10 ** rng.uniform(-1, 2, 2000)
+    mu_s = mu_a * 10 ** rng.uniform(-1, 3, 2000)  # μs′/μa = 0.1–1000
+    new = _dA_dmua("jacques", mu_a, mu_s, PathlengthSettings(mode="jacques", jacques_tissue="blood vessel"))
+    old = F.jacques_dA_dmua(mu_a, mu_s, *F.JACQUES_M_PARAMS["blood vessel"])
+    np.testing.assert_allclose(new, old, rtol=1e-6)
+
+
+def test_jacques_blood_vessel_range_note():
+    from spectrafit.config import PathlengthSettings
+    from spectrafit.pathlength import jacques_validity_note
+
+    lib = ChromophoreLibrary(include_user_dir=False)
+    chroms = [lib.get(n) for n in CHROMS]
+    wl = np.arange(530.0, 751.0, 5.0)
+    M, base = absorption_matrix(chroms, wl), np.array([c.baseline for c in chroms])
+    settings = PathlengthSettings(mode="jacques", jacques_tissue="blood vessel")
+    assert "outside 0.3–30" in jacques_validity_note(settings, wl, M, base)  # gray-matter baselines: μs′/μa up to ~100
+    blood = base.copy()
+    blood[:2] = [2.3 * 0.7, 2.3 * 0.3]  # whole blood, mM: μs′/μa ≈ 1–20 at 600–750 nm (below 0.3 near 540 nm)
+    red = wl >= 600
+    assert jacques_validity_note(settings, wl[red], M[red], blood) is None
+    settings.jacques_tissue = "gray matter"
+    assert jacques_validity_note(settings, wl, M, base) is None
+
+
+def test_default_haemoglobin_baseline():
+    lib = ChromophoreLibrary(include_user_dir=False)
+    o, h = lib.get("HbO2").baseline, lib.get("HHb").baseline
+    assert o + h == pytest.approx(0.076) and 100 * o / (o + h) == pytest.approx(70.0)

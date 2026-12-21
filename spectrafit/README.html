@@ -208,7 +208,7 @@ SpectraFit also appears in napari under *Plugins → SpectraFit*.
 </tr>
 <tr>
 <td>Jacques model, tissue baseline</td>
-<td>same tissue optics, Jacques model (gray matter / tumour / blood vessel / general parameters)</td>
+<td>same μa and μs′ as above, Jacques' empirical model (gray matter / tumour / blood vessel / general parameters). Each parameter set was fitted for its own g and n, so those two settings are not used; <em>blood vessel</em> is meant for blood-like optics (μs′/μa ≈ 0.3–30) and the run notes warn outside that range</td>
 <td><code>gray_matter_jacques</code></td>
 </tr>
 </tbody>
@@ -219,7 +219,7 @@ SpectraFit also appears in napari under *Plugins → SpectraFit*.
 <h3 id="tab-4-chromophores">Tab 4 · Chromophores</h3>
 <p>Tick the absorbers to fit. The checks on this tab use the fit range and model chosen in tab 3, so set those first. Built in (from the <a href="https://github.com/CCaredda/White-Monte-Carlo/tree/main/spectra">White Monte Carlo framework</a> and the <a href="https://github.com/multimodalspectroscopy/UCL-NIR-Spectra">UCL BORL spectra</a>, 400–1000 nm; oxCCO and redCCO 500–1000 nm): HbO2, HHb, oxCCO, redCCO, water, fat, and oxidised/reduced cytochromes b and c. With oxCCO or redCCO selected, the fit range starts at 500 nm at the earliest (no measured absolute CCO spectrum below 500 nm is included).</p>
 <ul>
-<li><strong>Baseline:</strong> the typical tissue concentration (gray-matter values by default). It is used by the δ-P1 and Jacques pathlength models, by the δ-P1 reflectance model (as the composition of the reference and the starting point of every pixel), and for StO₂ in differential mode (with a constant pathlength the fitted changes assume that pathlength, e.g. 1 cm = unitary, and the StO₂ label says so). You can edit it in the table.</li>
+<li><strong>Baseline:</strong> the typical tissue concentration (gray-matter values by default; haemoglobin 76 µM in total at an oxygen saturation of 70 %, within the 60–70 % typically measured in the brain). It is used by the δ-P1 and Jacques pathlength models, by the δ-P1 reflectance model (as the composition of the reference and the starting point of every pixel), and for StO₂ in differential mode (with a constant pathlength the fitted changes assume that pathlength, e.g. 1 cm = unitary, and the StO₂ label says so). You can edit it in the table.</li>
 <li><strong>± resolvable:</strong> the smallest change the fit can resolve (one standard deviation) for noise of 0.001 in ΔA, with the current wavelength range, model and pathlength (for the Beer–Lambert models, with the pathlength curve of tab 3, since the change a fit resolves scales with 1/pathlength; for the δ-P1 reflectance model, at the baseline tissue; held chromophores show <em>held</em>; <em>–</em> means the pathlength cannot be computed for the range yet). Green means small compared with the baseline; orange or red means the data will hardly constrain that chromophore.</li>
 <li>The plot shows the selected spectra over the fit range. The coloured dot warns when two spectra are too similar to be separated.</li>
 </ul>

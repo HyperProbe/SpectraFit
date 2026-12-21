@@ -163,7 +163,8 @@ class ModelSettings:
 @dataclass
 class TissueSettings:
     """Baseline tissue optics: μs′ = a·(λ/500 nm)^−b in cm⁻¹, anisotropy g, refractive index n.
-    Used by the δ-P1 and Jacques pathlength models and by the δ-P1 reflectance model."""
+    Used by the δ-P1 pathlength model and the δ-P1 reflectance model; the Jacques model uses a and b only (each of its
+    parameter sets was fitted for its own g and n)."""
     a: float = 40.8
     b: float = 3.089
     g: float = 0.9
@@ -179,7 +180,8 @@ class PathlengthSettings:
     """Two-column file wavelength_nm, pathlength_cm (mode 'table_file')."""
     tissue: TissueSettings = field(default_factory=TissueSettings)
     jacques_tissue: str = "gray matter"
-    """Parameter set of the Jacques model: 'gray matter', 'tumor', 'blood vessel' or 'general'."""
+    """Parameter set of the Jacques model: 'gray matter', 'tumor', 'blood vessel' or 'general'. 'blood vessel' is
+    meant for blood-like optics (μs′/μa ≈ 0.3–30); the run notes warn outside that range."""
 
 
 @dataclass

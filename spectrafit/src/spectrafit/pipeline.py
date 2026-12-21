@@ -21,7 +21,7 @@ from .config import DELTA_P1_MODEL, Config
 from .io import HyperspectralData, load_data
 from .model import DP1_A_MIN, Problem, fit
 from .parallel import resolve_cores, start_pool
-from .pathlength import global_pathlength, tissue_mu_a
+from .pathlength import global_pathlength, jacques_validity_note, tissue_mu_a
 from .preprocess import Reference, attenuation, build_mask, build_reference, select_wavelengths
 
 log = logging.getLogger(__name__)
@@ -304,6 +304,10 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
                          "Use a wider range or fewer fitted parameters.")
     # the δ-P1 model computes every pixel's pathlength itself; PL is not used by it
     PL = np.ones_like(wl) if dp1_model else global_pathlength(cfg.pathlength, wl, M, baselines)
+    if not dp1_model:
+        note = jacques_validity_note(cfg.pathlength, wl, M, baselines)
+        if note:
+            notes.append(note)
     if not dp1_model and cfg.pathlength.mode == "constant" and wl.min() < CONSTANT_PL_WARN_NM:
         notes.append(
             f"Warning: a constant pathlength ({cfg.pathlength.constant:g} cm) is used down to {wl.min():g} nm. In tissue "
