@@ -185,23 +185,183 @@ def test_recovery_with_tissue_pathlength(tmp_path, pl_mode):
     assert _rel_err(res.maps["b"][0], sim["b"][0]) < 1e-3
 
 
-@pytest.mark.parametrize("pl_mode", ["delta_p1_pixelwise", "jacques_pixelwise"])
+# ------------------------------------------------------------------ δ-P1 reflectance model
+def _dp1_cube(tmp_path, shape=(8, 9), n_frames=1, held=(), a_free=False, noise=0.0, seed=0, name="dp1.mat"):
+    """Reflectance cube made with the δ-P1 forward model. Pixel (0, 0) of every frame is baseline tissue, and so is
+    all of frame 0 of a time series (the model takes the reference as baseline tissue)."""
+    from spectrafit import dp1
+
+    lib = ChromophoreLibrary(include_user_dir=False)
+    chroms = [lib.get(n) for n in CHROMS]
+    base = np.array([c.baseline for c in chroms])
+    wl = np.arange(400.0, 1001.0, 5.0)
+    M = absorption_matrix(chroms, wl)
+    rng = np.random.default_rng(seed)
+    n = n_frames * shape[0] * shape[1]
+    c = np.tile(base, (n, 1))
+    c[:, 0] *= rng.uniform(0.4, 2.5, n)
+    c[:, 1] *= rng.uniform(0.4, 3.0, n)
+    c[:, 2] *= rng.uniform(0.6, 1.4, n)
+    c[:, 3] *= rng.uniform(0.6, 1.4, n)
+    for j, nm in enumerate(CHROMS):
+        if nm in held:
+            c[:, j] = base[j]
+    a = rng.uniform(25.0, 60.0, n) if a_free else np.full(n, 40.8)
+    b = rng.uniform(2.0, 4.0, n)
+    ref = np.arange(n_frames) * shape[0] * shape[1]  # pixel (0, 0) of each frame
+    if n_frames > 1:
+        ref = np.unique(np.concatenate([ref, np.arange(shape[0] * shape[1])]))  # all of frame 0
+    c[ref], a[ref], b[ref] = base, 40.8, 3.089
+    R = np.exp(-dp1.attenuation(c @ M.T, a[:, None] * (wl / 500) ** -b[:, None], 0.85, dp1.carp_boundary_factor(1.36)))
+    R = R * (1 + noise * rng.standard_normal(R.shape))
+    cube = R.reshape(n_frames, shape[0], shape[1], wl.size)
+    truth = {"c": c.reshape(n_frames, *shape, -1), "a": a.reshape(n_frames, *shape), "b": b.reshape(n_frames, *shape),
+             "base": base, "M": M, "wl": wl}
+    return write_mat(tmp_path / name, cube, wl), truth
+
+
+def test_dp1_reflectance_matches_paper_and_research_pathlength():
+    """Closed form = Carp et al. (2004) α + β form; ∂A/∂μa = the research code's CARP formula; exact derivatives."""
+    from spectrafit import dp1
+    from spectrafit._pathlength_formulas import carp_dA_dmua
+
+    rng = np.random.default_rng(1)
+    mua, mus = 10 ** rng.uniform(-3, 2, 5000), 10 ** rng.uniform(0, 2.5, 5000)
+    g, k = rng.uniform(0.5, 0.98, 5000), dp1.carp_boundary_factor(rng.uniform(1.33, 1.5, 5000))
+    muss, gs = mus * (1 + g), g / (1 + g)  # paper: φ_d(0)/(2k) = (α + β)/(2k)
+    mut, mutr = mua + muss, mua + mus
+    mueff, h = np.sqrt(3 * mua * mutr), 2 / (3 * mutr)
+    alpha = 3 * muss * (mut + gs * mua) / (mueff ** 2 - mut ** 2)
+    beta = (-alpha * (1 + k * h * mut) - 3 * k * h * gs * muss) / (1 + k * h * mueff)
+    far = np.abs(mueff ** 2 - mut ** 2) > 1e-3 * mut ** 2  # away from the paper form's removable singularity
+    R = dp1.reflectance(mua, mus, g, k)
+    np.testing.assert_allclose(R[far], ((alpha + beta) / (2 * k))[far], rtol=1e-9)
+    assert np.all((R > 0) & (R < 1)) and abs(dp1.reflectance(1e-14, 30.0, 0.85, 2.7) - 1) < 1e-6
+    A, dA, dS = dp1.attenuation_and_derivatives(mua, mus, g, k)
+    with np.errstate(all="ignore"):
+        np.testing.assert_allclose(dA[far], carp_dA_dmua(mua, mus, g, k)[far], rtol=1e-7)
+    e = 1e-6
+    fd_a = (dp1.attenuation(mua * (1 + e), mus, g, k) - dp1.attenuation(mua * (1 - e), mus, g, k)) / (2 * e * mua)
+    fd_s = (dp1.attenuation(mua, mus * (1 + e), g, k) - dp1.attenuation(mua, mus * (1 - e), g, k)) / (2 * e * mus)
+    np.testing.assert_allclose(dA, fd_a, rtol=1e-6)
+    np.testing.assert_allclose(dS, fd_s, rtol=1e-5, atol=1e-6 * np.abs(dA).max())
+    np.testing.assert_allclose(dp1.attenuation(2 * mua, 2 * mus, g, k), A, rtol=0, atol=1e-12)  # depends on μs′/μa only
+    # smooth where the paper form divides 0 by 0 (μeff = μt*, here at μs′/μa ≈ 0.669 for g = 0.85)
+    x = np.array([0.6689853156356765 * (1 - 1e-6), 0.6689853156356765, 0.6689853156356765 * (1 + 1e-6)])
+    pl = dp1.pathlength(20.0 / x, 20.0, 0.85, 2.7)
+    assert np.all(np.isfinite(pl)) and abs(pl[0] - 2 * pl[1] + pl[2]) < 1e-9 * pl[1]  # no spike
+
+
+@pytest.mark.parametrize("ref", ["pixel", "none", "frame"])
+def test_dp1_model_recovery(tmp_path, ref):
+    """Noise-free δ-P1 data: concentrations, b, StO₂ and every pixel's pathlength are recovered."""
+    from spectrafit import dp1
+
+    mat, t = _dp1_cube(tmp_path, n_frames=2 if ref == "frame" else 1)
+    cfg = _cfg(tmp_path, mat, mode="delta_p1_reflectance", ref=ref)
+    if ref == "frame":
+        cfg.reference.frame = [0]
+    res = run(cfg)
+    frames = [1] if ref == "frame" else [0]
+    for f in frames:
+        for j, nm in enumerate(CHROMS[:4]):  # haemoglobins and CCO; float32 data limit the precision
+            est = res.maps[nm][f] + (0 if ref == "none" else t["base"][j])
+            assert _rel_err(est, t["c"][f, ..., j]) < 1e-4, nm
+        assert np.nanmax(np.abs(res.maps["b"][f] - t["b"][f])) < 1e-4
+        st = 100 * t["c"][f, ..., 0] / (t["c"][f, ..., 0] + t["c"][f, ..., 1])
+        assert np.nanmax(np.abs(res.maps["StO2"][f] - st)) < 1e-2
+    assert np.all(res.maps["flag"][np.isfinite(res.maps["flag"])] == 0)
+    assert res.pathlength.shape == res.maps["HbO2"].shape + (res.wavelengths.size,)
+    f = frames[0]  # the pathlength map is each pixel's ∂A/∂μa at its true optics
+    sel = np.isin(t["wl"], res.wavelengths)
+    mua = t["c"][f] @ t["M"][sel].T
+    mus = t["a"][f][..., None] * (res.wavelengths / 500) ** -t["b"][f][..., None]
+    np.testing.assert_allclose(res.pathlength[f], dp1.pathlength(mua, mus, 0.85, dp1.carp_boundary_factor(1.36)),
+                               rtol=1e-3)
+    assert any(n.startswith("Absolute scale anchored by: scattering amplitude held") for n in res.notes)
+    assert np.all(np.isnan(res.maps["se_a"]))  # held parameters have no standard error
+    assert np.isfinite(res.maps["se_HbO2"][frames[0]]).any()
+    fit = res.pixel_fit(load_data(cfg.data), frames[0], 3, 4)
+    np.testing.assert_allclose(fit["fitted"], fit["measured"], atol=1e-4)
+    files = res.save()
+    pl_csv = np.loadtxt(next(f for f in files if f.name == "pathlength_used.csv"), delimiter=",", skiprows=1)
+    np.testing.assert_allclose(pl_csv[:, 1], np.nanmean(res.pathlength.reshape(-1, res.wavelengths.size), axis=0),
+                               rtol=1e-5)
+
+
+def test_dp1_model_water_anchor(tmp_path):
+    """With a free, water held at its baseline and a range reaching the 970 nm water band fix the scale."""
+    mat, t = _dp1_cube(tmp_path, held=("water", "fat"), a_free=True)
+    cfg = _cfg(tmp_path, mat, mode="delta_p1_reflectance", ref="none")
+    cfg.spectral.range = [500, 1000]
+    cfg.model.fix_scattering_amplitude = False
+    cfg.model.held_chromophores = ["water", "fat"]
+    res = run(cfg)
+    assert _rel_err(res.maps["a"][0], t["a"][0]) < 1e-4
+    assert _rel_err(res.maps["HbO2"][0], t["c"][0, ..., 0]) < 1e-4
+    np.testing.assert_allclose(res.maps["water"][0], t["base"][CHROMS.index("water")], rtol=1e-6)
+    assert np.all(np.isnan(res.maps["se_water"])) and np.isfinite(res.maps["se_a"]).all()
+    assert any("held at baseline: water = 0.73, fat = 0.1" in n for n in res.notes)
+
+
+def test_dp1_model_fast_matches_exact(tmp_path):
+    mat, _ = _dp1_cube(tmp_path, shape=(4, 5), noise=0.003, seed=3)
+    out = {}
+    for method in ("fast", "exact"):
+        cfg = _cfg(tmp_path, mat, mode="delta_p1_reflectance")
+        cfg.solver.method = method
+        out[method] = run(cfg)
+    rf, re = out["fast"].maps["residual_rms"], out["exact"].maps["residual_rms"]
+    assert np.all(rf <= re * (1 + 1e-6) + 1e-9)  # the fast solver is never worse
+    assert _rel_err(out["fast"].maps["HbO2"][0], out["exact"].maps["HbO2"][0]) < 1e-3
+
+
+def test_dp1_model_needs_an_anchor_and_valid_settings(tmp_path):
+    with pytest.raises(ValueError, match="anchor"):
+        Config.from_dict({"model": {"mode": "delta_p1_reflectance", "fix_scattering_amplitude": False}})
+    mat, _ = _dp1_cube(tmp_path, shape=(3, 3))
+    cfg = _cfg(tmp_path, mat, mode="delta_p1_reflectance")
+    cfg.model.fix_scattering_amplitude = False
+    cfg.model.held_chromophores = ["oxCytc"]  # not selected
+    with pytest.raises(ValueError, match="not selected: oxCytc"):
+        run(cfg)
+    cfg.chromophores.names = CHROMS + ["oxCytc"]  # selected, but its baseline is 0: no anchor
+    with pytest.raises(ValueError, match="anchor"):
+        run(cfg)
+    cfg = _cfg(tmp_path, mat, mode="delta_p1_reflectance")
+    cfg.pathlength.tissue.a = 150.0  # above a max = 100
+    with pytest.raises(ValueError, match="a max"):
+        run(cfg)
+
+
 @pytest.mark.parametrize("extra", [False, True])
-def test_pixelwise_pathlength_runs_with_any_chromophore_set(tmp_path, pl_mode, extra):
-    sim = make_cube(shape=(10, 10), mode="free_scattering", seed=5)
+def test_dp1_model_runs_with_any_chromophore_set(tmp_path, extra):
+    sim = make_cube(shape=(6, 6), mode="free_scattering", seed=5)
     mat = write_mat(tmp_path / "x.mat", sim["cube"], sim["wavelengths"])
-    cfg = _cfg(tmp_path, mat)
-    cfg.pathlength.mode = pl_mode
-    cfg.model.reference_scattering.method = "manual"
-    cfg.model.reference_scattering.a0, cfg.model.reference_scattering.b0 = 20, 1.2
+    cfg = _cfg(tmp_path, mat, mode="delta_p1_reflectance")
     if extra:  # a new chromophore with no baseline, plus cytochrome c
         wl = np.arange(400, 1001, 1.0)
         dye = Chromophore("dye", wl, 2e3 * np.exp(-((wl - 650) / 20) ** 2), "eps10_per_mM_cm")
         cfg.chromophores.extra_files = [str(write_chromophore_file(dye, tmp_path / "dye.csv"))]
         cfg.chromophores.names = CHROMS + ["oxCytc"]
     res = run(cfg)
-    assert res.pathlength.ndim == 4 and np.all(res.pathlength > 0)
+    assert res.pathlength.ndim == 4 and np.all(res.pathlength[np.isfinite(res.pathlength)] > 0)
     assert np.isfinite(res.maps["HbO2"]).all()
+    if extra:  # absolute concentrations stay ≥ 0: a chromophore with baseline 0 can only increase
+        assert np.nanmin(res.maps["dye"]) >= 0 and np.nanmin(res.maps["oxCytc"]) >= 0
+
+
+def test_dp1_model_parallel_matches_serial(tmp_path):
+    mat, _ = _dp1_cube(tmp_path, shape=(64, 64), noise=0.002, seed=11)
+    out = {}
+    for cores in (1, 2):
+        cfg = _cfg(tmp_path, mat, mode="delta_p1_reflectance")
+        cfg.solver.cores = cores
+        out[cores] = run(cfg)
+    assert any("2 processor cores" in n for n in out[2].notes)
+    for k in ("HbO2", "HHb", "b", "residual_rms", "se_HbO2", "flag"):
+        np.testing.assert_allclose(out[2].maps[k], out[1].maps[k], rtol=1e-10, atol=1e-14, equal_nan=True)
+    np.testing.assert_allclose(out[2].pathlength, out[1].pathlength, rtol=1e-10, equal_nan=True)
 
 
 def test_fast_matches_exact_solver(tmp_path):
@@ -453,6 +613,9 @@ def test_time_series_tiff_preserves_scalar_frames(tmp_path, frames):
 def test_config_aliases_and_validation():
     cfg = Config.from_dict({"pathlength": {"mode": "gray_matter_jacques"}})
     assert cfg.pathlength.mode == "jacques"
+    for removed in ("delta_p1_pixelwise", "jacques_pixelwise", "pixelwise_delta_p1_from_unitary"):
+        with pytest.raises(ValueError, match="delta_p1_reflectance"):  # removed, with the replacement named
+            Config.from_dict({"pathlength": {"mode": removed}})
     with pytest.raises(ValueError):
         Config.from_dict({"model": {"mode": "magic"}})
     with pytest.raises(ValueError):

@@ -160,11 +160,11 @@ def main():
         cfg.data.file = relative(file)
         add(f"pathlength-{mode}", cfg, description="Tissue/global optical pathlength model")
     sample = make_cube(shape=(10, 10), mode="free_scattering", seed=5)
-    file = write_mat(FIXTURES / "data/pixelwise.mat", sample["cube"], sample["wavelengths"])
-    for mode in ("delta_p1_pixelwise", "jacques_pixelwise"):
-        cfg = config(file)
-        cfg.pathlength.mode = mode
-        add(f"pathlength-{mode}", cfg, description="Two-pass pixelwise optical pathlength")
+    file = write_mat(FIXTURES / "data/delta_p1_model.mat", sample["cube"], sample["wavelengths"])
+    for absolute in (False, True):
+        cfg = config(file, mode="delta_p1_reflectance", absolute=absolute)
+        add(f"model-delta_p1_reflectance-{'absolute' if absolute else 'differential'}", cfg,
+            description="δ-P1 reflectance model (non-linear; pathlength per pixel)")
 
     dye = Chromophore("dye", np.arange(400.0, 1001.0),
                       2000 * np.exp(-((np.arange(400.0, 1001.0) - 650) / 20) ** 2), "eps10_per_mM_cm")

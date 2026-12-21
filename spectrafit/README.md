@@ -1,6 +1,6 @@
 # SpectraFit
 
-SpectraFit turns hyperspectral images into maps of chromophore concentrations (oxy- and deoxyhaemoglobin, cytochrome-c-oxidase, water, fat, and any absorber you add) using the modified Beer–Lambert law. It has a graphical interface built on the [napari](https://napari.org) image viewer, and every analysis is saved as a small settings file so it can be repeated exactly.
+SpectraFit turns hyperspectral images into maps of chromophore concentrations (oxy- and deoxyhaemoglobin, cytochrome-c-oxidase, water, fat, and any absorber you add) using the modified Beer–Lambert law, or a physical model of diffuse reflectance (δ-P1) that gives every pixel its own optical pathlength. It has a graphical interface built on the [napari](https://napari.org) image viewer, and every analysis is saved as a small settings file so it can be repeated exactly.
 
 It is the user-facing version of the fitting code in this repository (branch `d4.3`), reorganised so that no programming is needed.
 
@@ -79,7 +79,7 @@ This writes a simulated 160×160 image of tissue with blood vessels (`example_cu
 
 ## 3. Using the program
 
-The panel on the right has five tabs, used in order (the **User guide** button above them opens this guide). Click any pixel in the image at any time: the **Fit inspector** plots its spectrum, or after a fit the measured and fitted attenuation with each chromophore's contribution. Over the image the mouse pointer becomes a crosshair, and a small yellow square marks the pixel being inspected (zoom in and it frames exactly that pixel).
+The panel on the right has five tabs, used in order (the **User guide** button above them opens this guide). Click any pixel in the image at any time: the **Fit inspector** plots its spectrum, or after a fit the measured and fitted attenuation with each chromophore's contribution (for the δ-P1 reflectance model: the attenuation each causes on its own; these do not add up to the fit). Over the image the mouse pointer becomes a crosshair, and a small yellow square marks the pixel being inspected (zoom in and it frames exactly that pixel).
 
 ### Tab 1 · Data
 
@@ -121,12 +121,21 @@ The differential Beer–Lambert law fits *changes* relative to a reference spect
 | Linear, no scattering | ΔA = PL · M Δc | Δc |
 | Linear, fixed b | ΔA = PL · (M Δc + s · Δa · (λ/λ₀)^−b) | Δc, Δa (b is fixed, the same for reference and pixels) |
 | a and b free | ΔA = PL · (M Δc + s · [a (λ/λ₀)^−b − a₀ (λ/λ₀)^−b₀]) | Δc, a ∈ [0, a_max], b ∈ [0, b_max] |
+| δ-P1 reflectance | ΔA = A(μa, μs′) − A(μa,ref, μs′,ref), with A = −ln R_d from the δ-P1 model (below) | Δc, b ∈ [0, b_max], and a unless it is held |
 
 Without a reference the same models are applied to A = −ln R, with concentrations ≥ 0 and an optional constant offset G. Here M holds the absorption spectra (natural log, cm⁻¹ per concentration unit) and PL is the pathlength in cm. The scattering factor is s = 1/(1 − g) = 10, and λ₀ = 500 nm (both editable under *Advanced*).
 
+The first three are Beer–Lambert models: one pathlength curve is used for every pixel, and their scattering term is an empirical baseline correction (its a and b are fitting parameters, not the tissue's μs′).
+
 In the *a and b free* model the reference's own scattering (a₀, b₀) is needed. It is either found by the same grid search as in the paper code (every grid point fits the whole subsampled image; the pair with the lowest mean error wins) or entered by hand. The default grid of 3 steps for a only tries a₀ = 0, 33.3 and 66.7; increase *a steps* for a finer search.
 
-**Optical pathlength:**
+**δ-P1 reflectance model.** Instead of a pathlength, this model computes each pixel's diffuse reflectance from its own absorption μa = Σ c · spectrum and reduced scattering μs′ = a (λ/λ₀)^−b, using the δ-P1 approximation of light transport in a homogeneous, semi-infinite tissue under wide-field illumination ([Carp, Prahl & Venugopalan 2004](https://doi.org/10.1117/1.1695412); anisotropy g and refractive index n from *Tissue optics*). Every pixel therefore gets its own pathlength, which follows from its fitted μa and μs′, and a and b are the tissue's actual μs′ (a in cm⁻¹ at λ₀). It is non-linear and fitted pixel by pixel.
+
+* **Reference.** With a reference, the reference is taken to be baseline tissue: the baseline concentrations of tab 4 and the tissue μs′ = a (λ/500)^−b. This holds for every kind of reference, also for an earlier frame (each pixel's reference frame is assumed to be baseline tissue). Concentration changes are limited so that baseline + Δc stays ≥ 0; a chromophore with baseline 0 can therefore only increase. Without a reference, A = −ln R is fitted with the optional offset G, which absorbs the overall calibration scale.
+* **Absolute scale.** Diffuse reflectance depends only on the ratio μs′/μa: doubling every absorption and the scattering gives the same spectrum. The model therefore needs one anchor. By default the scattering amplitude a is held at the tissue value (*hold μs′ amplitude a*), so concentrations and pathlengths are as accurate as that assumed μs′; StO₂ and other ratios do not depend on it. Alternatively, untick it and *hold at baseline* a chromophore whose absorption shows in the fit range, typically water with a range up to 970–1000 nm; then a is fitted too. In the visible, water absorbs too little to fix the scale, and the run notes warn when it is poorly determined.
+* **Validity.** The model assumes homogeneous tissue thicker than the light penetrates, and no specular reflection (exclude highlights with *Pixels to fit*). It is least accurate where absorption is strongest relative to scattering, at the haemoglobin peaks near 540–580 nm.
+
+**Optical pathlength** (Beer–Lambert models; with the δ-P1 reflectance model this box becomes *Tissue optics*):
 
 | Option | Pathlength used | Name in the paper code |
 |---|---|---|
@@ -135,20 +144,19 @@ In the *a and b free* model the reference's own scattering (a₀, b₀) is neede
 | Table from my own file | your curve: wavelength (nm), pathlength (cm) | – |
 | δ-P1 model, tissue baseline | from μa = Σ baseline · spectrum and μs′ = a (λ/500)^−b, with anisotropy g and refractive index n | `gray_matter_delta_p1` |
 | Jacques model, tissue baseline | same tissue optics, Jacques model (gray matter / tumour / blood vessel / general parameters) | `gray_matter_jacques` |
-| δ-P1 / Jacques, per pixel | two passes: first fit with 1 cm, then each pixel's fitted μa and μs′ give its own pathlength curve, and it is fitted again | `pixelwise_…_from_unitary` |
 
-All options work with any chromophore set, including new chromophores. For the model-based ones every chromophore contributes its baseline to μa; unknown baselines can stay 0. *Plot pathlength* shows the curve that will be used. For the per-pixel models it shows an example curve for tissue at the baseline concentrations before a fit, and afterwards the curves the fit actually used at the reference pixel and at the inspected pixel.
+All options work with any chromophore set, including new chromophores. For the model-based ones every chromophore contributes its baseline to μa; unknown baselines can stay 0. Each of them gives one curve, used for every pixel; for a pathlength per pixel, use the δ-P1 reflectance model. *Plot pathlength* shows the curve that will be used. For the δ-P1 reflectance model it shows the curve of the baseline tissue before a fit, and afterwards the curves of the reference pixel and the inspected pixel.
 
 **Pixels to fit:** skip pixels that are too dark (background) or too bright (specular highlights), or fit only inside polygons you draw.
 
-**Advanced:** limits of a and b, the scattering factor and λ₀, the absolute-mode offset, and the solver. *Fast* fits the whole image at once. *Exact* fits pixel by pixel with scipy, exactly like the paper code: slow, meant for checking small regions.
+**Advanced:** limits of a and b, the scattering factor and λ₀, the absolute-mode offset, the solver, and the iteration limit of the δ-P1 reflectance model. *Fast* fits the whole image at once. *Exact* fits pixel by pixel with scipy, exactly like the paper code: slow, meant for checking small regions.
 
 ### Tab 4 · Chromophores
 
 Tick the absorbers to fit. The checks on this tab use the fit range and model chosen in tab 3, so set those first. Built in (from the [White Monte Carlo framework](https://github.com/CCaredda/White-Monte-Carlo/tree/main/spectra), 400–1000 nm): HbO2, HHb, oxCCO, redCCO, water, fat, and oxidised/reduced cytochromes b and c.
 
-* **Baseline:** the typical tissue concentration (gray-matter values by default). It is used only by the δ-P1 and Jacques pathlength models, and for StO₂ in differential mode. You can edit it in the table.
-* **± resolvable:** the smallest change the fit can resolve (one standard deviation) for noise of 0.001 in ΔA, with the current wavelength range and model. Green means small compared with the baseline; orange or red means the data will hardly constrain that chromophore.
+* **Baseline:** the typical tissue concentration (gray-matter values by default). It is used by the δ-P1 and Jacques pathlength models, by the δ-P1 reflectance model (as the composition of the reference and the starting point of every pixel), and for StO₂ in differential mode. You can edit it in the table.
+* **± resolvable:** the smallest change the fit can resolve (one standard deviation) for noise of 0.001 in ΔA, with the current wavelength range and model (for the δ-P1 reflectance model, at the baseline tissue; held chromophores show *held*). Green means small compared with the baseline; orange or red means the data will hardly constrain that chromophore.
 * The plot shows the selected spectra over the fit range. The coloured dot warns when two spectra are too similar to be separated.
 
 **Adding a new chromophore:** *Add chromophore from file…*, choose a two-column text/CSV file (wavelength in nm, value), give it a name and say what the values are:
@@ -178,7 +186,7 @@ Settings files refer to added chromophores by their file path, so the settings a
 
 ### Tab 5 · Run
 
-Press **Run fit**. Progress is shown at the bottom, and *Stop* interrupts. **Processor cores** (1 to the number of cores minus one; default all but one, so the computer stays usable) speeds up the scattering fit and the a₀/b₀ grid search; the results are identical to one core. The linear models are already fast and always use one core. With *save after each run* ticked, every run creates a new time-stamped folder. The maps appear as layers; click a name in the list to view it, or tick *side by side* to compare several. Notes and warnings about the run appear below the list.
+Press **Run fit**. Progress is shown at the bottom, and *Stop* interrupts. **Processor cores** (1 to the number of cores minus one; default all but one, so the computer stays usable) speeds up the non-linear fits (*a and b free*, *δ-P1 reflectance*) and the a₀/b₀ grid search; the results are identical to one core. The linear models are already fast and always use one core. With *save after each run* ticked, every run creates a new time-stamped folder. The maps appear as layers; click a name in the list to view it, or tick *side by side* to compare several. Notes and warnings about the run appear below the list.
 
 **Save settings…** (top) writes the current settings to a file; **Load settings…** restores them.
 
@@ -196,9 +204,9 @@ Each results folder contains:
 | `tiff/*.tif` | one 32-bit grayscale TIFF per map, for ImageJ/Fiji; time series use separate pages with a time axis |
 | `summary.csv` | mean, standard deviation, median, 5th/95th percentile of every map (per frame) |
 | `fit_info.json` | wavelengths used, reference, a₀/b₀, warnings, run time |
-| `pathlength_used.csv` | the pathlength curve (mean over pixels for per-pixel models) |
+| `pathlength_used.csv` | the pathlength curve (for the δ-P1 reflectance model: the mean over the fitted pixels) |
 
-Maps: one per chromophore (Δc, or c without reference); scattering (`a`, `b`, `delta_a`, `delta_b`), or `offset` without reference; derived `HbT`, `diffCCO` and `StO2`; `residual_rms` (fit quality); `se_*` (standard error of every fitted quantity, in the saved results only); and `flag` (0 ok, 1 a parameter at its limit, 2 not converged). In differential mode StO₂ is computed from the baseline plus the fitted changes, and its label says so. Pixels that were not fitted are NaN.
+Maps: one per chromophore (Δc, or c without reference); scattering (`a`, `b`, `delta_a`, `delta_b`; in the δ-P1 reflectance model a is μs′ at λ₀ in cm⁻¹), or `offset` without reference; derived `HbT`, `diffCCO` and `StO2`; `residual_rms` (fit quality); `se_*` (standard error of every fitted quantity, in the saved results only); and `flag` (0 ok, 1 a parameter at its limit, 2 not converged). Held parameters of the δ-P1 reflectance model have no standard error (NaN). In differential mode StO₂ is computed from the baseline plus the fitted changes, and its label says so. Pixels that were not fitted are NaN.
 
 ---
 
@@ -223,17 +231,18 @@ Paths in a settings file are relative to the file. Pixel coordinates are [row, c
 * **Check the standard errors** before interpreting a chromophore map: the run notes list the typical standard error of each chromophore, and a map whose values are not much larger than it is noise. The per-pixel `se_*` maps are in the saved results but not in the map list: they all show the pattern of the fit-residual map, each scaled by its own factor (the error at a pixel is its residual times a factor set by the model), so the residual map shows *where* the fit is less certain and the number shows *how much* for each chromophore.
 * **Haemoglobins and CCO** are well determined in 530–750 nm. On the example, ΔHbO2 is recovered to within 1 % of its range.
 * **Binning** reduces noise as well as run time; 4×4 is a good start for 2048×2048 images.
-* **Speed** for 512×512 pixels (2048² binned 4×): linear models take under 1 s. *a and b free* takes about 70 s on one core plus about 90 s for the a₀/b₀ grid search (skip it by entering a₀, b₀); both run on several cores, which on two cores halves the time and on an 8-core laptop should cut it 4–6 times. Reading a 2 GB 2048×2048×127 file with binning takes a few seconds and about 0.4 GB of memory.
+* **The δ-P1 reflectance model fixes ratios, not scale, on its own.** Its concentrations and pathlengths are as accurate as the anchor (the held μs′ amplitude, or held chromophores); StO₂ is not affected. On simulated tissue with 0.5 % noise, whose μs′ differed from the assumed value by 18 % (median), holding a gave haemoglobin errors of the same size (median 15–18 %) and StO₂ within 0.5 percentage points; holding water with a fit range of 530–1000 nm gave 1–3 %.
+* **Speed** for 512×512 pixels (2048² binned 4×): linear models take under 1 s. *a and b free* takes about 70 s on one core plus about 90 s for the a₀/b₀ grid search (skip it by entering a₀, b₀); both run on several cores, which on two cores halves the time and on an 8-core laptop should cut it 4–6 times. The δ-P1 reflectance model takes about two thirds of the time of *a and b free* and needs no grid search. Reading a 2 GB 2048×2048×127 file with binning takes a few seconds and about 0.4 GB of memory.
 
 ---
 
 ## 7. For developers: relation to the research code
 
-The application implements its forward model in `spectrafit.model.Problem.predict()`. The original `src/scattering_model/scatter.py` / `compute_delta_A()` is only an optional validation reference: when that research file is present, a test compares the two implementations (`tests/test_core.py::test_matches_research_code_model`). The application does not import or require it. The δ-P1 and Jacques formulas were converted from the sympy pickles into plain NumPy (`_pathlength_formulas.py`) and checked to give identical values, so sympy and pickle files are no longer needed. Differences:
+The application implements its forward model in `spectrafit.model.Problem.predict()`. The original `src/scattering_model/scatter.py` / `compute_delta_A()` is only an optional validation reference: when that research file is present, a test compares the two implementations (`tests/test_core.py::test_matches_research_code_model`). The application does not import or require it. The δ-P1 and Jacques formulas were converted from the sympy pickles into plain NumPy (`_pathlength_formulas.py`) and checked to give identical values, so sympy and pickle files are no longer needed. The δ-P1 reflectance itself is in `spectrafit.dp1`: Carp et al.'s α + β written over one denominator, which removes the removable singularity of the original form (where μeff equals μt*), with derivatives by complex step. The tissue-baseline δ-P1 pathlength now uses it too; a test checks it against the research code's formula (`test_dp1_reflectance_matches_paper_and_research_pathlength`). Differences:
 
 * **Solver.** The free-scattering fit scans b on a grid, refines it per pixel (golden section, then Gauss–Newton), and solves the linear part exactly with bounds for every b. This gives the global optimum in b on the grid instead of scipy's local optimum from (a₀, b₀). On noisy test data its residual is never larger than scipy's. The scipy pixel-by-pixel solver is still available as *Exact*.
 * **Linear modes** ("no scattering" and "fixed b") are new. They are solved for the whole image in one step.
-* **Per-pixel pathlengths** run both passes automatically, instead of loading the results of an earlier run.
+* **Per-pixel pathlengths.** The research code's two-pass modes (`pixelwise_delta_p1_from_unitary`, `pixelwise_jacques_from_unitary`) were removed in 0.2.0: their per-pixel μa and μs′ came from a first fit with a 1 cm pathlength and the empirical scattering term, so they had no physical meaning. Settings files that use them stop with a message naming the replacement, the δ-P1 reflectance model (new; not in the research code).
 * **Resolution.** *Binning* averages n×n pixels; the paper code's *coarseness* kept every n-th pixel. The grid search's own subsampling is a setting (default 8, as before).
 * **Normalisation offset.** The +0.1 after white/dark calibration is kept as the default for raw data, and is now a visible setting.
 * **Chromophores and baselines** come from files, not code. The gray-matter baseline values are the defaults.

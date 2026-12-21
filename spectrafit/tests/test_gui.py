@@ -143,10 +143,16 @@ def test_hidden_settings_survive_widget_roundtrip(fitted_maps):
     cfg.data.wavelengths = widget.data.wavelengths.tolist()
     cfg.data.min_reflectance = 0.04
     cfg.solver.chunk_size = 73
+    cfg.model.mode = "delta_p1_reflectance"
+    cfg.model.fix_scattering_amplitude = False
+    cfg.model.held_chromophores = ["water", "fat"]
+    cfg.solver.max_iterations = 37
     widget.apply_config(cfg)
     restored = widget.gather_config()
     assert restored.data.wavelengths == cfg.data.wavelengths
     assert restored.data.min_reflectance == 0.04 and restored.solver.chunk_size == 73
+    assert restored.model.mode == "delta_p1_reflectance" and not restored.model.fix_scattering_amplitude
+    assert restored.model.held_chromophores == ["water", "fat"] and restored.solver.max_iterations == 37
 
 
 def test_changed_data_requires_reload(fitted_maps, monkeypatch):
@@ -404,7 +410,7 @@ def test_new_image_starts_clean(tmp_path, qtbot, monkeypatch):
 
 
 def test_error_maps_not_listed_and_pathlength_plot(tmp_path, qtbot):
-    """se_* maps are saved but not listed; per-pixel pathlength plots show real per-pixel curves after a fit."""
+    """se_* maps are saved but not listed; the δ-P1 model's pathlength plot shows real per-pixel curves after a fit."""
     from qtpy.QtCore import Qt
 
     from spectrafit.napari_plugin.widget import INSPECTED, SpectraFitWidget, _set_combo_data
@@ -422,10 +428,13 @@ def test_error_maps_not_listed_and_pathlength_plot(tmp_path, qtbot):
         w._loaded(w._do_load(w.gather_config().data))
         w.ref_row.setValue(r)
         w.ref_col.setValue(c)
-        _set_combo_data(w.mode_combo, "no_scattering")
-        _set_combo_data(w.pl_mode, "delta_p1_pixelwise")
+        _set_combo_data(w.mode_combo, "delta_p1_reflectance")
+        # the pathlength choice does not apply; the tissue optics and the anchor do
+        assert w.pl_mode.isHidden() and not w.tissue_row1.isHidden() and not w.tissue_row2.isHidden()
+        assert not w.dp1_fix_a.isHidden() and not w.dp1_held.isHidden() and "Tissue optics" in w.pl_box.title()
+        assert w.chrom_table.item(0, 4).text() not in ("", "held")  # resolvable estimate from the δ-P1 sensitivities
 
-        w._plot_pathlength()  # before the fit: example curve, not the flat 1 cm of the first pass
+        w._plot_pathlength()  # before the fit: the reference tissue's curve
         lines = w.inspector.plot.ax.get_lines()
         assert len(lines) == 1 and np.ptp(lines[0].get_ydata()) > 0
         assert "baseline" in w.inspector.info.text()
@@ -442,5 +451,12 @@ def test_error_maps_not_listed_and_pathlength_plot(tmp_path, qtbot):
         assert labels == ["reference pixel", "pixel row 5, col 7"]
         y = w.inspector.plot.ax.get_lines()[1].get_ydata()
         assert np.allclose(y, w.results.pathlength[0, 5, 7])
+        assert not np.allclose(y, w.inspector.plot.ax.get_lines()[0].get_ydata())  # pixels differ
+
+        fit = w.results.pixel_fit(w.data, 0, 5, 7)  # the inspector's fit and its components
+        assert fit["fitted"] is not None and "HbO2" in fit["components"] and "scattering" in fit["components"]
+
+        _set_combo_data(w.mode_combo, "free_scattering")  # back to a Beer–Lambert model
+        assert not w.pl_mode.isHidden() and w.dp1_fix_a.isHidden() and w.pl_box.title() == "Optical pathlength"
     finally:
         viewer.close()

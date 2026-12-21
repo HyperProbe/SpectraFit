@@ -33,7 +33,7 @@ spectral:
   exclude: []                   # wavelength intervals to leave out, e.g. [[600, 610]]
 
 model:
-  mode: free_scattering         # no_scattering | fixed_b | free_scattering
+  mode: free_scattering         # no_scattering | fixed_b | free_scattering | delta_p1_reflectance
   fixed_b: 1.0                  # fixed_b mode: scattering power b (same for reference and pixels; Δa is fitted)
   reference_scattering:         # free_scattering with a reference: scattering a0, b0 of the reference
     method: grid                # grid (search, as in the paper code) | manual
@@ -47,17 +47,20 @@ model:
   scattering_scale: 10.0        # factor 1/(1-g), g = 0.9
   lambda0: 500.0                # reference wavelength of a·(λ/λ0)^-b, nm
   absolute_offset: true         # no reference: also fit a constant offset
+  fix_scattering_amplitude: true  # delta_p1_reflectance: hold a (mu_s' at lambda0) at the tissue value; anchors the absolute scale
+  held_chromophores: []         # delta_p1_reflectance: keep these at their baseline, e.g. [water] (range up to ~970 nm)
 
 pathlength:
-  mode: constant                # constant | gray_matter_table | table_file | delta_p1 | jacques | delta_p1_pixelwise | jacques_pixelwise
+  mode: constant                # constant | gray_matter_table | table_file | delta_p1 | jacques  (not used by delta_p1_reflectance)
   constant: 1.0                 # cm
   file: null                    # table_file: two columns wavelength_nm, pathlength_cm
-  tissue: {a: 40.8, b: 3.089, g: 0.85, n: 1.36}   # baseline tissue scattering mu_s' = a (λ/500)^-b, anisotropy, refractive index
+  tissue: {a: 40.8, b: 3.089, g: 0.85, n: 1.36}   # baseline tissue mu_s' = a (λ/500)^-b, anisotropy, refractive index; also used by delta_p1_reflectance
   jacques_tissue: gray matter   # gray matter | tumor | blood vessel | general
 
 solver:
   method: fast                  # fast (whole image at once) | exact (scipy, pixel by pixel; slow)
   b_step: 0.05                  # free scattering: grid step for b before refinement
+  max_iterations: 100           # delta_p1_reflectance: iteration limit per pixel
   chunk_size: 20000
   cores: null                   # processor cores; null or 0 = all but one, 1 = a single core
 

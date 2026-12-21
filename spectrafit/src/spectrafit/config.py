@@ -15,11 +15,13 @@ from typing import Any, Dict, List, Optional
 
 import yaml
 
-MODES = ("no_scattering", "fixed_b", "free_scattering")
+DELTA_P1_MODEL = "delta_p1_reflectance"
+MODES = ("no_scattering", "fixed_b", "free_scattering", DELTA_P1_MODEL)
 MODE_LABELS = {
     "no_scattering": "Linear, no scattering",
     "fixed_b": "Linear, scattering with fixed power b",
     "free_scattering": "Scattering amplitude a and power b free",
+    DELTA_P1_MODEL: "δ-P1 reflectance (physical, pathlength per pixel)",
 }
 
 PATHLENGTH_MODES = (
@@ -28,8 +30,6 @@ PATHLENGTH_MODES = (
     "table_file",
     "delta_p1",
     "jacques",
-    "delta_p1_pixelwise",
-    "jacques_pixelwise",
 )
 PATHLENGTH_LABELS = {
     "constant": "Constant (e.g. 1 = unitary pathlength)",
@@ -37,8 +37,6 @@ PATHLENGTH_LABELS = {
     "table_file": "Table from my own file",
     "delta_p1": "δ-P1 model, tissue baseline",
     "jacques": "Jacques model, tissue baseline",
-    "delta_p1_pixelwise": "δ-P1 model, per pixel (two passes)",
-    "jacques_pixelwise": "Jacques model, per pixel (two passes)",
 }
 # Names used by the research code (scripts/plot_helicoid_molecular_maps.py --pathlength-mode)
 PATHLENGTH_ALIASES = {
@@ -46,9 +44,11 @@ PATHLENGTH_ALIASES = {
     "pathlength_from_wavelength": "gray_matter_table",
     "gray_matter_delta_p1": "delta_p1",
     "gray_matter_jacques": "jacques",
-    "pixelwise_delta_p1_from_unitary": "delta_p1_pixelwise",
-    "pixelwise_jacques_from_unitary": "jacques_pixelwise",
 }
+# Per-pixel two-pass pathlengths (removed in 0.2.0): their per-pixel μa and μs′ came from a first fit with
+# a 1 cm pathlength and the empirical scattering term, so they had no physical meaning.
+REMOVED_PATHLENGTH_MODES = ("delta_p1_pixelwise", "jacques_pixelwise",
+                            "pixelwise_delta_p1_from_unitary", "pixelwise_jacques_from_unitary")
 REFERENCE_TYPES = ("none", "pixel", "roi", "file", "frame")
 REFERENCE_LABELS = {
     "none": "None (absolute attenuation)",
@@ -148,10 +148,19 @@ class ModelSettings:
     """Reference wavelength (nm) of the power law a·(λ/λ0)^-b."""
     absolute_offset: bool = True
     """Absolute mode (no reference): fit a wavelength-independent offset G."""
+    fix_scattering_amplitude: bool = True
+    """δ-P1 reflectance model: hold the scattering amplitude a (μs′ at λ0) at the tissue value
+    (pathlength.tissue). Reflectance alone only fixes the ratio μs′/μa, so the model needs one anchor
+    for the absolute scale: this, or held_chromophores."""
+    held_chromophores: List[str] = field(default_factory=list)
+    """δ-P1 reflectance model: chromophores held at their baseline concentration instead of fitted
+    (e.g. [water] with a fit range reaching ~970 nm, as an anchor for the absolute scale)."""
 
 
 @dataclass
 class TissueSettings:
+    """Baseline tissue optics: μs′ = a·(λ/500 nm)^−b in cm⁻¹, anisotropy g, refractive index n.
+    Used by the δ-P1 and Jacques pathlength models and by the δ-P1 reflectance model."""
     a: float = 40.8
     b: float = 3.089
     g: float = 0.85
@@ -176,6 +185,8 @@ class SolverSettings:
     (as in the paper code; slow, for checking small regions)."""
     b_step: float = 0.05
     """Grid step for the scattering power b before local refinement (free scattering, fast solver)."""
+    max_iterations: int = 100
+    """δ-P1 reflectance model, fast solver: iteration limit per pixel (pixels stop as soon as they converge)."""
     chunk_size: int = 20000
     cores: Optional[int] = None
     """Processor cores used for fitting. Empty or 0 = all but one (keeps the computer usable); 1 = no parallel work."""
@@ -260,6 +271,10 @@ class Config:
 
     def validate(self) -> None:
         self.pathlength.mode = PATHLENGTH_ALIASES.get(self.pathlength.mode, self.pathlength.mode)
+        _check(self.pathlength.mode not in REMOVED_PATHLENGTH_MODES,
+               f"pathlength.mode '{self.pathlength.mode}' (per-pixel pathlength in two passes) was removed in "
+               f"SpectraFit 0.2.0. For a pathlength per pixel use  model.mode: {DELTA_P1_MODEL}  (the δ-P1 "
+               "reflectance model); otherwise choose one of " + ", ".join(PATHLENGTH_MODES) + ".")
         _check(self.model.mode in MODES, f"model.mode must be one of {MODES}")
         _check(self.pathlength.mode in PATHLENGTH_MODES, f"pathlength.mode must be one of {PATHLENGTH_MODES}")
         _check(self.reference.type in REFERENCE_TYPES, f"reference.type must be one of {REFERENCE_TYPES}")
@@ -273,8 +288,20 @@ class Config:
                "select at least one chromophore")
         if self.data.crop is not None:
             _check(len(self.data.crop) == 4, "data.crop must be [row_start, row_stop, col_start, col_stop]")
-        if self.pathlength.mode == "table_file":
+        if self.pathlength.mode == "table_file" and self.model.mode != DELTA_P1_MODEL:
             _check(bool(self.pathlength.file), "pathlength.file is required for mode 'table_file'")
+        _check(int(self.solver.max_iterations) >= 1, "solver.max_iterations must be 1 or larger")
+        if self.model.mode == DELTA_P1_MODEL:
+            t = self.pathlength.tissue
+            _check(0.0 <= t.g < 1.0, "pathlength.tissue.g (anisotropy) must be in [0, 1)")
+            _check(1.0 <= t.n <= 2.0, "pathlength.tissue.n (refractive index) must be between 1 and 2")
+            _check(t.a > 0, "pathlength.tissue.a (μs′ at 500 nm) must be positive")
+            _check(isinstance(self.model.held_chromophores, list),
+                   "model.held_chromophores must be a list of chromophore names")
+            _check(self.model.fix_scattering_amplitude or bool(self.model.held_chromophores),
+                   "The δ-P1 reflectance model needs an anchor for the absolute scale: reflectance only fixes the "
+                   "ratio μs′/μa. Set model.fix_scattering_amplitude: true, or hold at least one chromophore at its "
+                   "baseline (model.held_chromophores, e.g. [water] with a fit range reaching ~970 nm).")
 
 
 def _check(cond: bool, msg: str) -> None:
