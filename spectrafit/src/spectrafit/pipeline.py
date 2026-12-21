@@ -82,9 +82,9 @@ class Results:
             comps[n] = PL * self.M[:, k] * beta[k]
         if p.has_scatter:
             bb = p.fixed_b if p.mode == "fixed_b" else b
-            term = p.scattering_scale * PL * beta[p.K] * p.power(bb)
+            term = p.scattering_scale * beta[p.K] * p.power(bb)  # not multiplied by PL (absorption only)
             if p.mode == "free_scattering" and not p.absolute:
-                term = term - p.scattering_scale * PL * p.a0 * p.power(p.b0)
+                term = term - p.scattering_scale * p.a0 * p.power(p.b0)
             comps["scattering"] = term
         if p.has_offset:
             comps["offset"] = np.full_like(y, beta[-1])
@@ -298,6 +298,13 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
                          "Use a wider range or fewer fitted parameters.")
     # the δ-P1 model computes every pixel's pathlength itself; PL is not used by it
     PL = np.ones_like(wl) if dp1_model else global_pathlength(cfg.pathlength, wl, M, baselines)
+    if not dp1_model and cfg.pathlength.mode == "constant" and wl.min() < CONSTANT_PL_WARN_NM:
+        notes.append(
+            f"Warning: a constant pathlength ({cfg.pathlength.constant:g} cm) is used down to {wl.min():g} nm. In tissue "
+            f"the pathlength varies strongly with wavelength below about {CONSTANT_PL_WARN_NM:g} nm (in gray matter "
+            "about 0.1 cm at 550 nm and 1.4 cm at 700 nm), so a constant can mix up the chromophores, not only "
+            "scale them. Consider a wavelength-dependent pathlength (gray-matter table, δ-P1 or Jacques model), "
+            "or a near-infrared fit range, where the pathlength is nearly flat (≈1.4 cm from 700 to 900 nm in gray matter).")
     grid_info = None
     s = cfg.solver
 
@@ -331,7 +338,7 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
         if base > 0 and se > 0.1 * base:
             notes.append(f"Warning: {n} is poorly determined in this range: its standard error ({se:.2g}) is "
                          f"{100 * se / base:.0f}% of its typical tissue concentration ({base:g}). "
-                         "Consider a wider wavelength range or leaving it out.")
+                         "Consider a wider wavelength range, where its absorption is stronger.")
         elif base <= 0 and absolute:
             est = np.nanmedian(np.abs(res[n]))
             if se > 0.5 * max(est, 1e-30):
@@ -347,6 +354,10 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
                       chromophores=names, M=M, pathlength=PL_out, problem=problem, reference=reference,
                       a0=problem.a0, b0=problem.b0, collinearity=coll, notes=notes, grid=grid_info)
     return results
+
+
+CONSTANT_PL_WARN_NM = 650.0
+"""A constant pathlength triggers a warning when the fit range reaches below this wavelength (nm)."""
 
 
 def _grid_point_cost(problem: Problem, sub, PL, b_step, chunk_size) -> float:
@@ -551,7 +562,12 @@ def _make_maps(problem: Problem, res, names, chroms, baselines, shape, mask, cfg
                 put("StO2", st, "StO₂ [%]")
             else:
                 st = 100 * (bo + res["HbO2"]) / (bo + bh + res["HbO2"] + res["HHb"])
-                put("StO2", st, f"StO₂ [%] assuming baseline HbO2 = {bo:g} mM, HHb = {bh:g} mM")
+                label = f"StO₂ [%] assuming baseline HbO2 = {bo:g} mM, HHb = {bh:g} mM"
+                if not problem.is_dp1 and cfg.pathlength.mode == "constant":
+                    pl = cfg.pathlength.constant
+                    label += (f", with Δc for a constant pathlength of {pl:g} cm"
+                              + (" (unitary)" if pl == 1 else ""))
+                put("StO2", st, label)
     if "oxCCO" in names and "redCCO" in names:
         put("diffCCO", res["oxCCO"] - res["redCCO"], f"{pre}diffCCO = {pre}oxCCO − {pre}redCCO [mM]")
 

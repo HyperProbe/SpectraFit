@@ -6,7 +6,7 @@ It is the user-facing version of the fitting code in this repository (branch `d4
 
 ![SpectraFit after fitting the simulated example](docs/screenshot.png)
 
-*SpectraFit after fitting the simulated example. **1** The five tabs with all settings, used from left to right. **2** The image with the chosen map, here the change in total haemoglobin (ΔHbT); the cyan cross is the reference pixel, the small square the inspected pixel. **3** The Fit inspector: measured and fitted attenuation of the inspected pixel, with the contribution of each chromophore. **4** The result maps: click a name to show it.*
+*SpectraFit after fitting the simulated example (`spectrafit example`, section 4). **1** The five tabs with all settings, used from left to right. **2** The image with the chosen map, here the change in total haemoglobin (ΔHbT); the cyan cross is the reference pixel, the small square the inspected pixel. **3** The Fit inspector: measured and fitted attenuation of the inspected pixel, with the contribution of each chromophore. **4** The result maps: click a name to show it.*
 
 ---
 
@@ -59,25 +59,7 @@ If SpectraFit does not start, a message tells you where its log file is. Please 
 
 ---
 
-## 2. Try it with the example first
-
-On macOS and Linux, type this in a Terminal:
-
-```bash
-spectrafit example ~/spectrafit_example
-```
-
-On Windows, open *Windows PowerShell* from the Start menu, paste this line and press Enter. It creates the folder `spectrafit_example` in your user folder (`C:\Users\<your name>`):
-
-```powershell
-& "$env:LOCALAPPDATA\Programs\SpectraFit\SpectraFit-cli.exe" example "$HOME\spectrafit_example"
-```
-
-This writes a simulated 160×160 image of tissue with blood vessels (`example_cube.mat`, 385–1015 nm in 5 nm steps), the true maps used to make it, and matching settings with the reference pixel in vessel-free tissue. In the program, click **Load settings…**, choose `example_settings.yaml`, then **Load data** (tab 1) and **Run fit** (tab 5). The haemoglobin maps should match `example_truth.npz` closely. You will also see warnings that water and fat cannot be determined between 530 and 750 nm (see section 6).
-
----
-
-## 3. Using the program
+## 2. Using the program
 
 The panel on the right has five tabs, used in order (the **User guide** button above them opens this guide). Click any pixel in the image at any time: the **Fit inspector** plots its spectrum, or after a fit the measured and fitted attenuation with each chromophore's contribution (for the δ-P1 reflectance model: the attenuation each causes on its own; these do not add up to the fit). Over the image the mouse pointer becomes a crosshair, and a small yellow square marks the pixel being inspected (zoom in and it frames exactly that pixel).
 
@@ -90,7 +72,6 @@ The panel on the right has five tabs, used in order (the **User guide** button a
 | Axis order | Detected automatically. H = rows, W = columns, B = bands, T = time, in MATLAB order. |
 | Wavelengths | Read from a variable in the file when present. Otherwise 385–1015 nm / 5 nm is assumed for 127 bands, or enter the first wavelength and step. |
 | Values are | *Reflectance* if already calibrated; *Raw counts* to calibrate with white and dark references: R = (raw − dark)/(white − dark). References can be variables in the same file, other `.mat` files or ENVI files; a single line or a single spectrum is fine. For ENVI data with `whiteReference`/`darkReference` files next to it (HELICOID), *Raw counts* and both references are filled in automatically. |
-| Offset added to R | *Automatic* adds 0.1 to calibrated raw data (as the HELICOID pipeline does) and nothing to reflectance data. Untick to choose. |
 | Binning | Averages n×n pixels while reading. 4 turns a 2048×2048 image into 512×512: 16× faster and less noisy. |
 | Crop | Click *Draw…*, drag a rectangle on the image, then *Crop to drawn rectangle*. *Undo crop* goes back to the whole image. |
 
@@ -106,7 +87,7 @@ The differential Beer–Lambert law fits *changes* relative to a reference spect
 * **Mean of a region:** draw a polygon; its mean spectrum is the reference.
 * **Spectrum from a file:** two columns, wavelength (nm) and reflectance.
 * **Earlier frame (time series):** every pixel is compared with itself in the chosen frame(s), e.g. a baseline before a stimulus.
-* **No reference:** the absolute attenuation −ln R is fitted instead, with concentrations constrained to be ≥ 0 and a constant offset.
+* **No reference:** the absolute attenuation −ln R is fitted instead, with concentrations constrained to be ≥ 0 and a constant offset. Only available with the δ-P1 reflectance model (tab 3): the Beer–Lambert models describe changes relative to a reference.
 
 *Plot reference spectrum* shows what will be used.
 
@@ -119,13 +100,13 @@ The differential Beer–Lambert law fits *changes* relative to a reference spect
 | Model | Equation | Fitted per pixel |
 |---|---|---|
 | Linear, no scattering | ΔA = PL · M Δc | Δc |
-| Linear, fixed b | ΔA = PL · (M Δc + s · Δa · (λ/λ₀)^−b) | Δc, Δa (b is fixed, the same for reference and pixels) |
-| a and b free | ΔA = PL · (M Δc + s · [a (λ/λ₀)^−b − a₀ (λ/λ₀)^−b₀]) | Δc, a ∈ [0, a_max], b ∈ [0, b_max] |
+| Linear, fixed b | ΔA = PL · M Δc + s · Δa · (λ/λ₀)^−b | Δc, Δa (b is fixed, the same for reference and pixels) |
+| a and b free | ΔA = PL · M Δc + s · [a (λ/λ₀)^−b − a₀ (λ/λ₀)^−b₀] | Δc, a ∈ [0, a_max], b ∈ [0, b_max] |
 | δ-P1 reflectance | ΔA = A(μa, μs′) − A(μa,ref, μs′,ref), with A = −ln R_d from the δ-P1 model (below) | Δc, b ∈ [0, b_max], and a unless it is held |
 
-Without a reference the same models are applied to A = −ln R, with concentrations ≥ 0 and an optional constant offset G. Here M holds the absorption spectra (natural log, cm⁻¹ per concentration unit) and PL is the pathlength in cm. The scattering factor is s = 1/(1 − g) = 10, and λ₀ = 500 nm (both editable under *Advanced*).
+Without a reference only the δ-P1 reflectance model is available; it is applied to A = −ln R, with concentrations ≥ 0 and an optional constant offset G. Here M holds the absorption spectra (natural log, cm⁻¹ per concentration unit) and PL is the pathlength in cm. The scattering factor is s = 1/(1 − g) = 10, and λ₀ = 500 nm (both editable under *Advanced*).
 
-The first three are Beer–Lambert models: one pathlength curve is used for every pixel, and their scattering term is an empirical baseline correction (its a and b are fitting parameters, not the tissue's μs′).
+The first three are Beer–Lambert models: one pathlength curve is used for every pixel. The pathlength multiplies the absorption only, as in the modified Beer–Lambert law (A = PL · μa + G). The scattering term is an empirical approximation of the attenuation caused by scattering (the G term), so it is not multiplied by the pathlength; its a and b are fitting parameters, not the tissue's μs′. The Beer–Lambert models need a reference, because the pathlength options give the differential pathlength ∂A/∂μa, which describes changes and not the absolute attenuation.
 
 In the *a and b free* model the reference's own scattering (a₀, b₀) is needed. It is either found by the same grid search as in the paper code (every grid point fits the whole subsampled image; the pair with the lowest mean error wins) or entered by hand. The default grid of 3 steps for a only tries a₀ = 0, 33.3 and 66.7; increase *a steps* for a finer search.
 
@@ -139,7 +120,7 @@ In the *a and b free* model the reference's own scattering (a₀, b₀) is neede
 
 | Option | Pathlength used | Name in the paper code |
 |---|---|---|
-| Constant | the value given (1 cm = unitary) | `ones` |
+| Constant | the value given (1 cm = unitary). In tissue the pathlength varies strongly with wavelength below about 650 nm (gray matter: about 0.1 cm at 550 nm, 1.4 cm at 700 nm); there a constant can mix up the chromophores, and the run notes warn about it | `ones` |
 | Gray-matter table | measured gray-matter curve, 450–950 nm | `pathlength_from_wavelength` |
 | Table from my own file | your curve: wavelength (nm), pathlength (cm) | – |
 | δ-P1 model, tissue baseline | from μa = Σ baseline · spectrum and μs′ = a (λ/500)^−b, with anisotropy g and refractive index n | `gray_matter_delta_p1` |
@@ -149,13 +130,13 @@ All options work with any chromophore set, including new chromophores. For the m
 
 **Pixels to fit:** skip pixels that are too dark (background) or too bright (specular highlights), or fit only inside polygons you draw.
 
-**Advanced:** limits of a and b, the scattering factor and λ₀, the absolute-mode offset, the solver, and the iteration limit of the δ-P1 reflectance model. *Fast* fits the whole image at once. *Exact* fits pixel by pixel with scipy, exactly like the paper code: slow, meant for checking small regions.
+**Advanced:** limits of a and b, the scattering factor and λ₀, the absolute-mode offset (δ-P1 reflectance model without a reference), the solver, and the iteration limit of the δ-P1 reflectance model. *Fast* fits the whole image at once. *Exact* fits pixel by pixel with scipy, exactly like the paper code: slow, meant for checking small regions.
 
 ### Tab 4 · Chromophores
 
 Tick the absorbers to fit. The checks on this tab use the fit range and model chosen in tab 3, so set those first. Built in (from the [White Monte Carlo framework](https://github.com/CCaredda/White-Monte-Carlo/tree/main/spectra), 400–1000 nm): HbO2, HHb, oxCCO, redCCO, water, fat, and oxidised/reduced cytochromes b and c.
 
-* **Baseline:** the typical tissue concentration (gray-matter values by default). It is used by the δ-P1 and Jacques pathlength models, by the δ-P1 reflectance model (as the composition of the reference and the starting point of every pixel), and for StO₂ in differential mode. You can edit it in the table.
+* **Baseline:** the typical tissue concentration (gray-matter values by default). It is used by the δ-P1 and Jacques pathlength models, by the δ-P1 reflectance model (as the composition of the reference and the starting point of every pixel), and for StO₂ in differential mode (with a constant pathlength the fitted changes assume that pathlength, e.g. 1 cm = unitary, and the StO₂ label says so). You can edit it in the table.
 * **± resolvable:** the smallest change the fit can resolve (one standard deviation) for noise of 0.001 in ΔA, with the current wavelength range and model (for the δ-P1 reflectance model, at the baseline tissue; held chromophores show *held*). Green means small compared with the baseline; orange or red means the data will hardly constrain that chromophore.
 * The plot shows the selected spectra over the fit range. The coloured dot warns when two spectra are too similar to be separated.
 
@@ -192,7 +173,7 @@ Press **Run fit**. Progress is shown at the bottom, and *Stop* interrupts. **Pro
 
 ---
 
-## 4. What you get
+## 3. What you get
 
 Each results folder contains:
 
@@ -206,11 +187,11 @@ Each results folder contains:
 | `fit_info.json` | wavelengths used, reference, a₀/b₀, warnings, run time |
 | `pathlength_used.csv` | the pathlength curve (for the δ-P1 reflectance model: the mean over the fitted pixels) |
 
-Maps: one per chromophore (Δc, or c without reference); scattering (`a`, `b`, `delta_a`, `delta_b`; in the δ-P1 reflectance model a is μs′ at λ₀ in cm⁻¹), or `offset` without reference; derived `HbT`, `diffCCO` and `StO2`; `residual_rms` (fit quality); `se_*` (standard error of every fitted quantity, in the saved results only); and `flag` (0 ok, 1 a parameter at its limit, 2 not converged). Held parameters of the δ-P1 reflectance model have no standard error (NaN). In differential mode StO₂ is computed from the baseline plus the fitted changes, and its label says so. Pixels that were not fitted are NaN.
+Maps: one per chromophore (Δc, or c without reference); scattering (`a`, `b`, `delta_a`, `delta_b`; in the δ-P1 reflectance model a is μs′ at λ₀ in cm⁻¹), or `offset` without reference; derived `HbT`, `diffCCO` and `StO2`; `residual_rms` (fit quality); `se_*` (standard error of every fitted quantity, in the saved results only); and `flag` (0 ok, 1 a parameter at its limit, 2 not converged). Held parameters of the δ-P1 reflectance model have no standard error (NaN). In differential mode StO₂ is computed from the baseline plus the fitted changes, and its label says so; with a constant pathlength the label also gives the pathlength the changes assume (1 cm = unitary). Pixels that were not fitted are NaN.
 
 ---
 
-## 5. Command line and batch processing
+## 4. Command line and batch processing
 
 ```bash
 spectrafit                          # open the program
@@ -219,15 +200,16 @@ spectrafit run my_settings.yaml     # run without the interface
 spectrafit run my_settings.yaml --batch "/data/session3/*.mat"   # same settings on every file
 spectrafit new-config               # write a commented settings file to edit
 spectrafit chromophores             # list available chromophores
+spectrafit example ~/spectrafit_example   # simulated test image, its true maps and matching settings
 ```
 
 Paths in a settings file are relative to the file. Pixel coordinates are [row, column] in the original image (before crop and binning), so a settings file stays valid when binning changes.
 
 ---
 
-## 6. Things to know about accuracy
+## 5. Things to know about accuracy
 
-* **Water and fat are barely constrained below ~750 nm.** Their absorption there is tiny, and it can be traded against the scattering term. In the example (530–750 nm, noise 0.1 %) their standard errors are 13 % and 320 % of the typical tissue content, and the program warns about exactly this. Use a range extending into the near infrared (e.g. 500–900 nm) if water and fat matter, or leave them out.
+* **Water and fat are barely constrained below ~750 nm.** Their absorption there is tiny, and it can be traded against the scattering term. In the simulated example (`spectrafit example`; 530–750 nm, noise 0.1 %) their standard errors are 13 % and 320 % of the typical tissue content, and the program warns about exactly this. Use a range extending into the near infrared (e.g. 500–900 nm) if water and fat matter.
 * **Check the standard errors** before interpreting a chromophore map: the run notes list the typical standard error of each chromophore, and a map whose values are not much larger than it is noise. The per-pixel `se_*` maps are in the saved results but not in the map list: they all show the pattern of the fit-residual map, each scaled by its own factor (the error at a pixel is its residual times a factor set by the model), so the residual map shows *where* the fit is less certain and the number shows *how much* for each chromophore.
 * **Haemoglobins and CCO** are well determined in 530–750 nm. On the example, ΔHbO2 is recovered to within 1 % of its range.
 * **Binning** reduces noise as well as run time; 4×4 is a good start for 2048×2048 images.
@@ -236,7 +218,7 @@ Paths in a settings file are relative to the file. Pixel coordinates are [row, c
 
 ---
 
-## 7. For developers: relation to the research code
+## 6. For developers: relation to the research code
 
 The application implements its forward model in `spectrafit.model.Problem.predict()`. The original `src/scattering_model/scatter.py` / `compute_delta_A()` is only an optional validation reference: when that research file is present, a test compares the two implementations (`tests/test_core.py::test_matches_research_code_model`). The application does not import or require it. The δ-P1 and Jacques formulas were converted from the sympy pickles into plain NumPy (`_pathlength_formulas.py`) and checked to give identical values, so sympy and pickle files are no longer needed. The δ-P1 reflectance itself is in `spectrafit.dp1`: Carp et al.'s α + β written over one denominator, which removes the removable singularity of the original form (where μeff equals μt*), with derivatives by complex step. The tissue-baseline δ-P1 pathlength now uses it too; a test checks it against the research code's formula (`test_dp1_reflectance_matches_paper_and_research_pathlength`). Differences:
 
@@ -244,9 +226,11 @@ The application implements its forward model in `spectrafit.model.Problem.predic
 * **Linear modes** ("no scattering" and "fixed b") are new. They are solved for the whole image in one step.
 * **Per-pixel pathlengths.** The research code's two-pass modes (`pixelwise_delta_p1_from_unitary`, `pixelwise_jacques_from_unitary`) were removed in 0.2.0: their per-pixel μa and μs′ came from a first fit with a 1 cm pathlength and the empirical scattering term, so they had no physical meaning. Settings files that use them stop with a message naming the replacement, the δ-P1 reflectance model (new; not in the research code).
 * **Resolution.** *Binning* averages n×n pixels; the paper code's *coarseness* kept every n-th pixel. The grid search's own subsampling is a setting (default 8, as before).
-* **Normalisation offset.** The +0.1 after white/dark calibration is kept as the default for raw data, and is now a visible setting.
+* **Normalisation offset.** The research code adds 0.1 to the reflectance after white/dark calibration. SpectraFit no longer does: the offset distorts the attenuation (it shrinks every change by R/(R + 0.1)) and biases the concentrations. Older settings files that set `data.normalisation_offset` still run, with a warning.
+* **Pathlength and scattering term.** The research code computes ΔA = PL · (M Δc + S); SpectraFit multiplies only the absorption by the pathlength, ΔA = PL · M Δc + S. With a unitary pathlength the two are identical (`tests/test_core.py::test_matches_research_code_model`).
+* **No absolute Beer–Lambert fits.** Without a reference only the δ-P1 reflectance model is available. The pathlength options give the differential pathlength ∂A/∂μa; using it for the absolute attenuation overestimates concentrations about 2–3 times.
 * **Chromophores and baselines** come from files, not code. The gray-matter baseline values are the defaults.
-* **HELICOID data** (ENVI files with white/dark references) is read directly, calibrated as in the research code ((raw − dark)/(white − dark) + 0.1, non-positive values set to 0.01).
+* **HELICOID data** (ENVI files with white/dark references) is read directly, calibrated as (raw − dark)/(white − dark), with non-positive values set to 0.01 (the research code also adds 0.1; see *Normalisation offset*).
 * **Not carried over:** HELICOID label maps and the automatic blood-pixel reference (pick the reference pixel on the image instead), wavelength selection, and the deep-learning models. Those remain in `src/`.
 
 Calling SpectraFit from your own Python script: the multi-core fit starts worker processes with the "spawn" method, so put the script's code under `if __name__ == "__main__":`. Without it SpectraFit notices, uses one core and says so in the notes.

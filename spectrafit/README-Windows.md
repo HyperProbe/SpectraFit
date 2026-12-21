@@ -52,7 +52,7 @@ Click **Plot reference spectrum** to check your selection. With a reference, pos
 
 Set the wavelength range and model required by your experiment. If your lab has supplied a settings file, use those settings as your starting point.
 
-The **pathlength** setting describes how far light travels through the tissue. Keep it consistent when comparing measurements. The *δ-P1 reflectance* model works it out for each pixel instead; see the user guide (section 3, Tab 3) for what it assumes. Ask your supervisor or a colleague if you are unsure which model or pathlength to use.
+The **pathlength** setting describes how far light travels through the tissue. Keep it consistent when comparing measurements. The *δ-P1 reflectance* model works it out for each pixel instead; see the user guide (section 2, Tab 3) for what it assumes. Ask your supervisor or a colleague if you are unsure which model or pathlength to use.
 
 ### 4 · Chromophores: choose the molecules
 

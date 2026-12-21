@@ -108,7 +108,12 @@ def test_raw_calibration_with_offset(tmp_path):
     cfg.data.white_reference = "white"
     cfg.data.dark_reference = "dark"
     d = load_data(cfg.data)
-    assert np.allclose(d.cube[0], R + 0.1, rtol=1e-5)  # default offset 0.1 for raw data, as in HELICOID code
+    assert np.allclose(d.cube[0], R, rtol=1e-5)  # no offset is added by default
+    assert not any("offset" in n for n in d.notes)
+    cfg.data.normalisation_offset = 0.1  # older settings files: still applied, with a warning
+    d = load_data(cfg.data)
+    assert np.allclose(d.cube[0], R + 0.1, rtol=1e-5)
+    assert any("offset of 0.1" in n and "distorts" in n for n in d.notes)
 
 
 def test_time_series_4d_and_files(tmp_path):
@@ -129,11 +134,19 @@ def test_time_series_4d_and_files(tmp_path):
 
 # ------------------------------------------------------------------ recovery
 @pytest.mark.parametrize("mode", ["no_scattering", "fixed_b", "free_scattering"])
-@pytest.mark.parametrize("absolute", [False, True])
-def test_recovery_all_modes(tmp_path, mode, absolute):
-    sim = make_cube(shape=(14, 14), mode=mode, absolute=absolute, a0=20, b0=1.2, fixed_b=1.2, seed=1)
+@pytest.mark.parametrize("pathlength", ["constant", "gray_matter_table"])
+def test_recovery_all_modes(tmp_path, mode, pathlength):
+    absolute = False  # absolute Beer–Lambert fits are not offered (see test_absolute_beer_lambert_is_rejected)
+    wl_all = np.arange(385, 1016, 5.0)
+    PL = None
+    if pathlength == "gray_matter_table":  # the pathlength multiplies absorption only, not the scattering term
+        from spectrafit.pathlength import gray_matter_table
+
+        PL = np.interp(wl_all, *gray_matter_table())
+    sim = make_cube(shape=(14, 14), mode=mode, absolute=absolute, a0=20, b0=1.2, fixed_b=1.2, seed=1, pathlength=PL)
     mat = write_mat(tmp_path / "s.mat", sim["cube"], sim["wavelengths"])
-    cfg = _cfg(tmp_path, mat, mode=mode, ref="none" if absolute else "pixel")
+    cfg = _cfg(tmp_path, mat, mode=mode, ref="pixel")
+    cfg.pathlength.mode = pathlength
     cfg.spectral.range = [500, 900]
     cfg.model.fixed_b = 1.2
     cfg.model.reference_scattering.method = "manual"
@@ -150,6 +163,36 @@ def test_recovery_all_modes(tmp_path, mode, absolute):
     if absolute:
         assert _rel_err(res.maps["offset"][0], sim["offset"][0]) < 1e-3
     assert np.nanmax(res.maps["residual_rms"]) < 1e-5 * max(1.0, float(np.nanmax(np.abs(-np.log(sim["cube"])))))
+
+
+@pytest.mark.parametrize("mode", ["no_scattering", "fixed_b", "free_scattering"])
+def test_absolute_beer_lambert_is_rejected(tmp_path, mode):
+    """Without a reference only the δ-P1 reflectance model is available: the Beer–Lambert pathlengths are
+    differential pathlengths, which do not describe the absolute attenuation."""
+    cfg = Config()
+    cfg.reference.type = "none"
+    cfg.model.mode = mode
+    with pytest.raises(ValueError, match="only available with the δ-P1 reflectance"):
+        cfg.validate()
+    cfg.model.mode = "delta_p1_reflectance"
+    cfg.validate()
+
+
+def test_constant_pathlength_warning_and_sto2_label(tmp_path):
+    sim = make_cube(shape=(8, 8), mode="no_scattering", seed=2)
+    mat = write_mat(tmp_path / "c.mat", sim["cube"], sim["wavelengths"])
+    cfg = _cfg(tmp_path, mat, mode="no_scattering")
+    res = run(cfg)  # default range 530–750 nm, constant 1 cm
+    assert any("constant pathlength" in n and "550 nm" in n for n in res.notes)
+    assert "constant pathlength of 1 cm (unitary)" in res.labels["StO2"]
+    cfg.spectral.range = [700, 900]
+    res = run(cfg)
+    assert not any("constant pathlength" in n for n in res.notes)
+    cfg.spectral.range = [530, 750]
+    cfg.pathlength.mode = "gray_matter_table"
+    res = run(cfg)
+    assert not any("constant pathlength" in n for n in res.notes)
+    assert "constant pathlength" not in res.labels["StO2"]
 
 
 def test_grid_search_finds_reference_scattering(tmp_path):
@@ -380,7 +423,11 @@ def test_fast_matches_exact_solver(tmp_path):
 
 
 def test_matches_research_code_model(tmp_path):
-    """Our free-scattering model and the research code's compute_delta_A give the same ΔA."""
+    """Our free-scattering model and the research code's compute_delta_A agree term by term.
+
+    The research code computes ΔA = PL·(M Δc + S). SpectraFit multiplies only the absorption by the
+    pathlength, ΔA = PL·M Δc + S, so its absorption part equals the research code's with no scattering
+    change (a = a0, b = b0), and its scattering part equals the research code's with Δc = 0 and PL = 1."""
     import importlib.util
 
     rc_file = Path(__file__).resolve().parents[2] / "src" / "scattering_model" / "scatter.py"
@@ -398,8 +445,15 @@ def test_matches_research_code_model(tmp_path):
     dc = np.array([0.01, -0.005, 0.002, -0.001, 0.03, -0.02])
     p = Problem(wavelengths=wl, M=M, names=CHROMS, mode="free_scattering", absolute=False, a0=20, b0=1.2)
     ours = p.predict(np.append(dc, 25.0)[None], PL, np.array([1.5]))[0]
-    theirs = rc.compute_delta_A(M=M, delta_c_i=dc, a_i=25.0, b_i=1.5, b_0=1.2, a_0=20, x=wl, PL=PL)
-    assert np.allclose(ours, theirs, rtol=1e-12)
+    absorption = rc.compute_delta_A(M=M, delta_c_i=dc, a_i=20.0, b_i=1.2, b_0=1.2, a_0=20, x=wl, PL=PL)
+    scattering = rc.compute_delta_A(M=M, delta_c_i=0 * dc, a_i=25.0, b_i=1.5, b_0=1.2, a_0=20, x=wl,
+                                    PL=np.ones_like(wl))
+    assert np.allclose(ours, absorption + scattering, rtol=1e-12)
+    # with a unitary pathlength the two models are identical
+    ones = np.ones_like(wl)
+    assert np.allclose(p.predict(np.append(dc, 25.0)[None], ones, np.array([1.5]))[0],
+                       rc.compute_delta_A(M=M, delta_c_i=dc, a_i=25.0, b_i=1.5, b_0=1.2, a_0=20, x=wl, PL=ones),
+                       rtol=1e-12)
 
 
 # ------------------------------------------------------------------ references, masks, export
@@ -541,9 +595,11 @@ def test_fit_rejects_insufficient_or_dependent_bands(tmp_path):
     with pytest.raises(ValueError, match="3 wavelengths for 8 fitted parameters"):
         run(cfg)
     cfg.spectral.range = [530, 750]
-    cfg.reference.type = "none"
-    cfg.model.mode = "fixed_b"
-    cfg.model.fixed_b = 0  # the scattering column duplicates the absolute offset
+    # a second copy of HbO2 under another name: two identical columns
+    src = Path(__file__).resolve().parents[1] / "src" / "spectrafit" / "data" / "chromophores" / "HbO2.csv"
+    copy = tmp_path / "HbO2_copy.csv"
+    copy.write_text(src.read_text(encoding="utf-8").replace("# name: HbO2", "# name: HbO2_copy"), encoding="utf-8")
+    cfg.chromophores.extra_files = [str(copy)]
     with pytest.raises(ValueError, match="rank deficient"):
         run(cfg)
 
@@ -689,7 +745,7 @@ def test_helicoid_layout_raw_counts(tmp_path):
     cfg.data.binning = 2
     cfg.data.crop = [2, 14, 0, 14]
     d = load_data(cfg.data)
-    expected = ((raw - dark) / (white - dark) + 0.1)[2:14].reshape(6, 2, 7, 2, B).mean(axis=(1, 3))
+    expected = ((raw - dark) / (white - dark))[2:14].reshape(6, 2, 7, 2, B).mean(axis=(1, 3))  # no offset
     assert d.cube.shape == (1, 6, 7, B)
     assert np.allclose(d.cube[0], expected, rtol=1e-5)
     assert any("references found next to the data" in n for n in d.notes)

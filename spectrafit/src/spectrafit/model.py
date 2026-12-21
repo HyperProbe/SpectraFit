@@ -3,17 +3,18 @@
 Differential (a reference spectrum is given), y = ΔA = −ln(R / R_ref):
 
     no_scattering    ΔA = PL · M Δc
-    fixed_b          ΔA = PL · (M Δc + s · Δa · (λ/λ0)^−b)                 b fixed, Δa fitted
-    free_scattering  ΔA = PL · (M Δc + s · [a (λ/λ0)^−b − a0 (λ/λ0)^−b0])  a ∈ [0, a_max], b ∈ [0, b_max]
+    fixed_b          ΔA = PL · M Δc + s · Δa · (λ/λ0)^−b                 b fixed, Δa fitted
+    free_scattering  ΔA = PL · M Δc + s · [a (λ/λ0)^−b − a0 (λ/λ0)^−b0]  a ∈ [0, a_max], b ∈ [0, b_max]
 
-Absolute (no reference), y = A = −ln R, concentrations ≥ 0:
+The pathlength multiplies absorption only. The scattering term is an empirical approximation of the
+attenuation caused by scattering (the G term of the modified Beer–Lambert law, A = PL·μa + G), so it
+is not multiplied by PL. s is the scattering scale factor (10 in the research code).
+Units: M in cm⁻¹ per concentration unit, PL in cm.
 
-    no_scattering    A = PL · M c + G
-    fixed_b          A = PL · (M c + s · a (λ/λ0)^−b) + G
-    free_scattering  same as fixed_b with b fitted
-
-s is the scattering scale factor (10 in the research code), G an optional
-constant offset. Units: M in cm⁻¹ per concentration unit, PL in cm.
+These Beer–Lambert models need a reference: the pathlength models give the differential pathlength
+∂A/∂μa, which describes changes, not the absolute attenuation. Without a reference only the δ-P1
+reflectance model is used (spectrafit.config rejects the other combinations). The Problem class still
+supports absolute Beer–Lambert fits for internal tests.
 
 δ-P1 reflectance model (mode 'delta_p1_reflectance'), non-linear, no pathlength input:
 
@@ -166,7 +167,7 @@ class Problem:
         if self.has_scatter:
             bb = self.fixed_b if self.mode == "fixed_b" else b
             p = self.power(bb)
-            e = self.scattering_scale * PLx * p
+            e = self.scattering_scale * p  # not multiplied by PL: the pathlength applies to absorption only
             if per_pixel and e.ndim == 1:
                 e = np.broadcast_to(e, (PLx.shape[0] if PLx.ndim == 2 else np.size(b), e.shape[-1]))
             cols.append(e[..., None])
@@ -181,7 +182,7 @@ class Problem:
     def target(self, y: np.ndarray, PL: np.ndarray) -> np.ndarray:
         """Move the known reference scattering term to the measurement side (free mode, differential)."""
         if self.mode == "free_scattering" and not self.absolute and self.a0 != 0.0:
-            return y + self.scattering_scale * self.a0 * PL * self.power(self.b0)
+            return y + self.scattering_scale * self.a0 * self.power(self.b0)
         return y
 
     def predict(self, beta: np.ndarray, PL: np.ndarray, b=None) -> np.ndarray:
@@ -190,7 +191,7 @@ class Problem:
         X = self.design(PL, b)
         pred = beta @ X.T if X.ndim == 2 else np.einsum("nwp,np->nw", X, beta)
         if self.mode == "free_scattering" and not self.absolute and self.a0 != 0.0:
-            pred = pred - self.scattering_scale * self.a0 * PL * self.power(self.b0)
+            pred = pred - self.scattering_scale * self.a0 * self.power(self.b0)
         return pred
 
     # ------------------------------------------------------------ δ-P1 reflectance model

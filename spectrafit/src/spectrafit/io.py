@@ -516,11 +516,11 @@ def load_data(settings: DataSettings, progress: Progress = None) -> Hyperspectra
     if r1 <= r0 or c1 <= c0:
         raise ValueError("Crop region is empty (or smaller than one bin).")
 
-    offset = settings.normalisation_offset
-    if offset is None:
-        offset = 0.0 if settings.is_reflectance else 0.1
-        if offset:
-            notes.append(f"Normalisation offset {offset:g} added after white/dark calibration (as in the HELICOID pipeline).")
+    offset = float(settings.normalisation_offset or 0.0)
+    if offset:
+        notes.append(f"Warning: an offset of {offset:g} is added to the reflectance before taking the log "
+                     "(data.normalisation_offset, from an older settings file). This distorts the attenuation and "
+                     "biases the concentrations; remove it unless you need to reproduce earlier results.")
 
     min_refl = settings.min_reflectance
     if min_refl is None:  # as in the research code: HELICOID (raw) 1e-2, Biopsy (reflectance) 1e-3
