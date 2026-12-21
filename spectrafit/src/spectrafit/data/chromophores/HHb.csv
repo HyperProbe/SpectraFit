@@ -2,7 +2,7 @@
 # label: Deoxyhaemoglobin
 # unit: eps10_per_M_cm
 # concentration_unit: mM
-# baseline: 0.0114
+# baseline: 0.0228
 # source: Caredda et al., White Monte Carlo framework, https://github.com/CCaredda/White-Monte-Carlo/tree/main/spectra
 wavelength_nm,value
 400,223296

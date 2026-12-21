@@ -21,7 +21,7 @@ from .config import DELTA_P1_MODEL, Config
 from .io import HyperspectralData, load_data
 from .model import DP1_A_MIN, Problem, fit
 from .parallel import resolve_cores, start_pool
-from .pathlength import global_pathlength, tissue_mu_a
+from .pathlength import global_pathlength, jacques_validity_note, tissue_mu_a
 from .preprocess import Reference, attenuation, build_mask, build_reference, select_wavelengths
 
 log = logging.getLogger(__name__)
@@ -275,11 +275,17 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
     # ---- model
     m = cfg.model
     problem = Problem(wavelengths=wl, M=M, names=names, mode=m.mode, absolute=absolute,
-                      offset=m.absolute_offset, scattering_scale=m.scattering_scale, lambda0=m.lambda0,
+                      offset=m.absolute_offset, scattering_scale=cfg.scattering_scale(), lambda0=m.lambda0,
                       a_max=m.a_max, b_max=m.b_max, fixed_b=m.fixed_b)
     dp1_model = m.mode == DELTA_P1_MODEL
     if dp1_model:
         notes += _setup_delta_p1(problem, cfg, names, baselines)
+    elif problem.has_scatter and m.scattering_scale:
+        g_s = 1.0 - 1.0 / problem.scattering_scale
+        if abs(g_s - cfg.pathlength.tissue.g) > 1e-3:
+            notes.append(f"Note: the scattering factor is set to {problem.scattering_scale:g} (model.scattering_scale), "
+                         f"i.e. 1/(1 − g) with g = {g_s:.3g}, while the tissue anisotropy is g = "
+                         f"{cfg.pathlength.tissue.g:g}. Leave model.scattering_scale empty to use one anisotropy.")
     free = problem.free_mask()
     n_params = int(free.sum())
     if wl.size <= n_params:
@@ -298,6 +304,10 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
                          "Use a wider range or fewer fitted parameters.")
     # the δ-P1 model computes every pixel's pathlength itself; PL is not used by it
     PL = np.ones_like(wl) if dp1_model else global_pathlength(cfg.pathlength, wl, M, baselines)
+    if not dp1_model:
+        note = jacques_validity_note(cfg.pathlength, wl, M, baselines)
+        if note:
+            notes.append(note)
     if not dp1_model and cfg.pathlength.mode == "constant" and wl.min() < CONSTANT_PL_WARN_NM:
         notes.append(
             f"Warning: a constant pathlength ({cfg.pathlength.constant:g} cm) is used down to {wl.min():g} nm. In tissue "

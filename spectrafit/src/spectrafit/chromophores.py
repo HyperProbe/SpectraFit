@@ -7,7 +7,7 @@ followed by two columns (wavelength in nm, value)::
     # label: Oxyhaemoglobin
     # unit: eps10_per_M_cm
     # concentration_unit: mM
-    # baseline: 0.0646
+    # baseline: 0.0532
     wavelength_nm,value
     400,266232
     ...

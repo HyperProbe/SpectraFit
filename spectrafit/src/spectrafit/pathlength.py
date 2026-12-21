@@ -25,6 +25,32 @@ from .io import read_spectrum_file
 JACQUES_TISSUES = tuple(F.JACQUES_M_PARAMS)
 MIN_MU = 1e-9
 
+# Jacques model: A = −ln R = μa·δ·N with δ = 1/√(3μa(μa + μs′)) and N = m1 + m2·(μs′/μa)^(1/m3). Each parameter
+# set was fitted for its own anisotropy and refractive index, so pathlength.tissue.g and n are not used by it.
+#
+# The 'blood vessel' set has m3 ≈ 28 700 and m1 ≈ −m2 ≈ 26 300: the power law has degenerated into a logarithm,
+# N = (m1 + m2) + (m2/m3)·L + m2/(2·m3²)·L² + …, L = ln(μs′/μa). The first three terms are used (they agree with the
+# original to ~1e-7 over μs′/μa = 0.1–10⁴) instead of the difference of two numbers of ~26 000. Unlike the other
+# sets, N falls as μs′/μa rises (it reaches 0 near μs′/μa ≈ 1.7·10⁴), which suggests a fit over a narrow range of
+# blood-like optics; outside JACQUES_BLOOD_RANGE the run notes warn.
+_m1, _m2, _m3 = F.JACQUES_M_PARAMS["blood vessel"]
+JACQUES_LOG_FORM = {"blood vessel": (_m1 + _m2, _m2 / _m3, _m2 / (2.0 * _m3 ** 2))}
+JACQUES_BLOOD_RANGE = (0.3, 30.0)
+"""μs′/μa range where the 'blood vessel' set is taken as valid. Assumed (blood: μs′/μa ≈ 0.5–10 in the visible and
+near infrared); the range of the original fit is not recorded."""
+
+
+def _jacques_log_dA_dmua(mu_a, mu_s, coeffs):
+    """∂A/∂μa for A = μa·δ·(c0 + c1·L + c2·L²), L = ln(μs′/μa), by complex step (exact to machine precision)."""
+    c0, c1, c2 = coeffs
+
+    def A(m):
+        L = np.log(mu_s / m)
+        return m * (c0 + c1 * L + c2 * L * L) / np.sqrt(3.0 * m * (m + mu_s))
+
+    h = 1e-20 * mu_a
+    return A(mu_a + 1j * h).imag / h
+
 
 def tissue_mu_a(M: np.ndarray, baselines: np.ndarray) -> np.ndarray:
     mu_a = M @ baselines
@@ -56,8 +82,25 @@ def _dA_dmua(model: str, mu_a, mu_s, settings: PathlengthSettings) -> np.ndarray
             key = settings.jacques_tissue
             if key not in F.JACQUES_M_PARAMS:
                 raise ValueError(f"Unknown Jacques tissue '{key}'. Choose one of: {', '.join(JACQUES_TISSUES)}")
-            pl = F.jacques_dA_dmua(mu_a, mu_s, *F.JACQUES_M_PARAMS[key])
+            if key in JACQUES_LOG_FORM:
+                pl = _jacques_log_dA_dmua(mu_a, mu_s, JACQUES_LOG_FORM[key])
+            else:
+                pl = F.jacques_dA_dmua(mu_a, mu_s, *F.JACQUES_M_PARAMS[key])
     return np.asarray(pl, float)
+
+
+def jacques_validity_note(settings: PathlengthSettings, wavelengths: np.ndarray, M: np.ndarray,
+                          baselines: np.ndarray) -> str | None:
+    """A run note when the Jacques 'blood vessel' set is used outside the μs′/μa range taken as valid, else None."""
+    if settings.mode != "jacques" or settings.jacques_tissue != "blood vessel":
+        return None
+    ratio = mu_s_reduced(wavelengths, settings.tissue.a, settings.tissue.b) / tissue_mu_a(M, baselines)
+    lo, hi = JACQUES_BLOOD_RANGE
+    if ratio.min() >= lo and ratio.max() <= hi:
+        return None
+    return (f"Warning: the Jacques 'blood vessel' parameters are used at μs′/μa = {ratio.min():.3g}–{ratio.max():.3g}, "
+            f"outside {lo:g}–{hi:g}, where they are taken as valid (they were fitted for blood-like optics). With "
+            "tissue baselines, use the 'gray matter', 'tumor' or 'general' set, or the δ-P1 model.")
 
 
 def gray_matter_table() -> tuple:

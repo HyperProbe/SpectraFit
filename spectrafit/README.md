@@ -6,7 +6,7 @@ It is the user-facing version of the fitting code in this repository (branch `d4
 
 ![SpectraFit after fitting the simulated example](docs/screenshot.png)
 
-*SpectraFit after fitting the simulated example (`spectrafit example`, section 4). **1** The five tabs with all settings, used from left to right. **2** The image with the chosen map, here the change in total haemoglobin (ΔHbT); the cyan cross is the reference pixel, the small square the inspected pixel. **3** The Fit inspector: measured and fitted attenuation of the inspected pixel, with the contribution of each chromophore. **4** The result maps: click a name to show it.*
+_SpectraFit after fitting the simulated example (`spectrafit example`, section 4). **1** The five tabs with all settings, used from left to right. **2** The image with the chosen map, here the change in total haemoglobin (ΔHbT); the cyan cross is the reference pixel, the small square the inspected pixel. **3** The Fit inspector: measured and fitted attenuation of the inspected pixel, with the contribution of each chromophore. **4** The result maps: click a name to show it._
 
 ---
 
@@ -104,7 +104,7 @@ The differential Beer–Lambert law fits *changes* relative to a reference spect
 | a and b free | ΔA = PL · M Δc + s · [a (λ/λ₀)^−b − a₀ (λ/λ₀)^−b₀] | Δc, a ∈ [0, a_max], b ∈ [0, b_max] |
 | δ-P1 reflectance | ΔA = A(μa, μs′) − A(μa,ref, μs′,ref), with A = −ln R_d from the δ-P1 model (below) | Δc, b ∈ [0, b_max], and a unless it is held |
 
-Without a reference only the δ-P1 reflectance model is available; it is applied to A = −ln R, with concentrations ≥ 0 and an optional constant offset G. Here M holds the absorption spectra (natural log, cm⁻¹ per concentration unit) and PL is the pathlength in cm. The scattering factor is s = 1/(1 − g) = 10, and λ₀ = 500 nm (both editable under *Advanced*).
+Without a reference only the δ-P1 reflectance model is available; it is applied to A = −ln R, with concentrations ≥ 0 and an optional constant offset G. Here M holds the absorption spectra (natural log, cm⁻¹ per concentration unit) and PL is the pathlength in cm. The scattering factor is s = 1/(1 − g), with the same anisotropy g as the tissue optics (default 0.9, so s = 10, as in the paper code), and λ₀ = 500 nm (both editable under *Advanced*; an s entered there overrides 1/(1 − g)).
 
 The first three are Beer–Lambert models: one pathlength curve is used for every pixel. The pathlength multiplies the absorption only, as in the modified Beer–Lambert law (A = PL · μa + G). The scattering term is an empirical approximation of the attenuation caused by scattering (the G term). The Beer–Lambert models need a reference, because the pathlength options give the differential pathlength ∂A/∂μa, which describes changes and not the absolute attenuation.
 
@@ -124,7 +124,7 @@ In the *a and b free* model the reference's own scattering (a₀, b₀) is neede
 | Gray matter (fixed curve) | measured gray-matter curve, 450–950 nm; the same whatever the baselines and tissue optics | `pathlength_from_wavelength` |
 | Table from my own file | your curve: wavelength (nm), pathlength (cm) | – |
 | δ-P1 model, tissue baseline | from μa = Σ baseline · spectrum and μs′ = a (λ/500)^−b, with anisotropy g and refractive index n | `gray_matter_delta_p1` |
-| Jacques model, tissue baseline | same tissue optics, Jacques model (gray matter / tumour / blood vessel / general parameters) | `gray_matter_jacques` |
+| Jacques model, tissue baseline | same μa and μs′ as above, Jacques' empirical model (gray matter / tumour / blood vessel / general parameters). Each parameter set was fitted for its own g and n, so those two settings are not used; *blood vessel* is meant for blood-like optics (μs′/μa ≈ 0.3–30) and the run notes warn outside that range | `gray_matter_jacques` |
 
 All options work with any chromophore set, including new chromophores. For the model-based ones every chromophore contributes its baseline to μa; unknown baselines can stay 0. Each of them gives one curve, used for every pixel; for a pathlength per pixel, use the δ-P1 reflectance model. *Plot pathlength* shows the curve that will be used. For the δ-P1 reflectance model it shows the curve of the baseline tissue before a fit, and afterwards the curves of the reference pixel and the inspected pixel.
 
@@ -134,10 +134,10 @@ All options work with any chromophore set, including new chromophores. For the m
 
 ### Tab 4 · Chromophores
 
-Tick the absorbers to fit. The checks on this tab use the fit range and model chosen in tab 3, so set those first. Built in (from the [White Monte Carlo framework](https://github.com/CCaredda/White-Monte-Carlo/tree/main/spectra), 400–1000 nm): HbO2, HHb, oxCCO, redCCO, water, fat, and oxidised/reduced cytochromes b and c.
+Tick the absorbers to fit. The checks on this tab use the fit range and model chosen in tab 3, so set those first. Built in (from the [White Monte Carlo framework](https://github.com/CCaredda/White-Monte-Carlo/tree/main/spectra) and the [UCL BORL spectra](https://github.com/multimodalspectroscopy/UCL-NIR-Spectra), 400–1000 nm; oxCCO and redCCO 500–1000 nm): HbO2, HHb, oxCCO, redCCO, water, fat, and oxidised/reduced cytochromes b and c. With oxCCO or redCCO selected, the fit range starts at 500 nm at the earliest (no measured absolute CCO spectrum below 500 nm is included).
 
-* **Baseline:** the typical tissue concentration (gray-matter values by default). It is used by the δ-P1 and Jacques pathlength models, by the δ-P1 reflectance model (as the composition of the reference and the starting point of every pixel), and for StO₂ in differential mode (with a constant pathlength the fitted changes assume that pathlength, e.g. 1 cm = unitary, and the StO₂ label says so). You can edit it in the table.
-* **± resolvable:** the smallest change the fit can resolve (one standard deviation) for noise of 0.001 in ΔA, with the current wavelength range and model (for the δ-P1 reflectance model, at the baseline tissue; held chromophores show *held*). Green means small compared with the baseline; orange or red means the data will hardly constrain that chromophore.
+* **Baseline:** the typical tissue concentration (gray-matter values by default; haemoglobin 76 µM in total at an oxygen saturation of 70 %, within the 60–70 % typically measured in the brain). It is used by the δ-P1 and Jacques pathlength models, by the δ-P1 reflectance model (as the composition of the reference and the starting point of every pixel), and for StO₂ in differential mode (with a constant pathlength the fitted changes assume that pathlength, e.g. 1 cm = unitary, and the StO₂ label says so). You can edit it in the table.
+* **± resolvable:** the smallest change the fit can resolve (one standard deviation) for noise of 0.001 in ΔA, with the current wavelength range, model and pathlength (for the Beer–Lambert models, with the pathlength curve of tab 3, since the change a fit resolves scales with 1/pathlength; for the δ-P1 reflectance model, at the baseline tissue; held chromophores show *held*; *–* means the pathlength cannot be computed for the range yet). Green means small compared with the baseline; orange or red means the data will hardly constrain that chromophore.
 * The plot shows the selected spectra over the fit range. The coloured dot warns when two spectra are too similar to be separated.
 
 **Adding a new chromophore:** *Add chromophore from file…*, choose a two-column text/CSV file (wavelength in nm, value), give it a name and say what the values are:
