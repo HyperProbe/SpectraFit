@@ -57,7 +57,7 @@ If SpectraFit does not start, a message tells you where its log file is. Please 
 * From source, in a Python 3.12 environment: `pip install "./spectrafit[gui]"` from the repository root. `spectrafit-gui` opens the program without a console window; `spectrafit gui` opens it from a console.
 * Added chromophores are saved in `%LOCALAPPDATA%\SpectraFit\chromophores`; chromophores in the older location `~/.spectrafit/chromophores` are still read, and a file with the same name in the new folder takes precedence. The log is `%LOCALAPPDATA%\SpectraFit\logs\spectrafit.log`. The environment variable `SPECTRAFIT_HOME` moves this folder, on all platforms.
 </details>
----
+
 
 ## 2. Using the program
 
@@ -106,7 +106,7 @@ The differential Beer–Lambert law fits *changes* relative to a reference spect
 
 Without a reference only the δ-P1 reflectance model is available; it is applied to A = −ln R, with concentrations ≥ 0 and an optional constant offset G. Here M holds the absorption spectra (natural log, cm⁻¹ per concentration unit) and PL is the pathlength in cm. The scattering factor is s = 1/(1 − g) = 10, and λ₀ = 500 nm (both editable under *Advanced*).
 
-The first three are Beer–Lambert models: one pathlength curve is used for every pixel. The pathlength multiplies the absorption only, as in the modified Beer–Lambert law (A = PL · μa + G). The scattering term is an empirical approximation of the attenuation caused by scattering (the G term), so it is not multiplied by the pathlength; its a and b are fitting parameters, not the tissue's μs′. The Beer–Lambert models need a reference, because the pathlength options give the differential pathlength ∂A/∂μa, which describes changes and not the absolute attenuation.
+The first three are Beer–Lambert models: one pathlength curve is used for every pixel. The pathlength multiplies the absorption only, as in the modified Beer–Lambert law (A = PL · μa + G). The scattering term is an empirical approximation of the attenuation caused by scattering (the G term). The Beer–Lambert models need a reference, because the pathlength options give the differential pathlength ∂A/∂μa, which describes changes and not the absolute attenuation.
 
 In the *a and b free* model the reference's own scattering (a₀, b₀) is needed. It is either found by the same grid search as in the paper code (every grid point fits the whole subsampled image; the pair with the lowest mean error wins) or entered by hand. The default grid of 3 steps for a only tries a₀ = 0, 33.3 and 66.7; increase *a steps* for a finer search.
 
