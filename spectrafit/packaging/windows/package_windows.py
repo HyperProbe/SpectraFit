@@ -1,5 +1,7 @@
 """Package only the verified production bundle and record checksums."""
 
+import base64
+import csv
 import hashlib
 import json
 import os
@@ -27,11 +29,33 @@ def sha(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
+def unchanged_from_wheel(path):
+    """True if a package-metadata file is byte-identical to the file in the published wheel.
+
+    pip lists every file of a wheel in the package's RECORD with its SHA-256. Such a file cannot contain
+    anything from this build computer, even when it mentions a folder that looks like its home folder:
+    numpy, scipy and pandas, for example, ship a DELVEWHEEL record that names the folders of the GitHub
+    runner they were built on, whose user is called runneradmin, like the user of a GitHub-hosted build.
+    Files the installer wrote (RECORD, INSTALLER, REQUESTED, direct_url.json) have no hash and are checked.
+    """
+    folder = path.parent
+    record = folder / "RECORD"
+    if path.name == "RECORD" or not folder.name.endswith(".dist-info") or not record.is_file():
+        return False
+    digest = base64.urlsafe_b64encode(hashlib.sha256(path.read_bytes()).digest()).rstrip(b"=").decode("ascii")
+    with record.open(encoding="utf-8", newline="") as stream:
+        for row in csv.reader(stream):
+            if len(row) >= 2 and row[0] == f"{folder.name}/{path.name}":
+                return row[1] == f"sha256={digest}"
+    return False
+
+
 def personal_paths(app, home=None):
     """Files written for this build that mention the builder's home folder (and so their user name).
 
     Checks package metadata, the application's own files and the top-level files; third-party
-    libraries are copied unchanged from their published packages.
+    libraries are copied unchanged from their published packages, and so are package-metadata files
+    whose SHA-256 matches the package's RECORD (see unchanged_from_wheel).
     """
     home = str(home or Path.home()).replace("\\", "/").rstrip("/")
     needles = set()
@@ -47,7 +71,8 @@ def personal_paths(app, home=None):
         data = path.read_bytes()
         return any(needle in data or needle in data.lower() for needle in needles)
 
-    return sorted(path.relative_to(app).as_posix() for path in candidates if mentions_home(path))
+    return sorted(path.relative_to(app).as_posix() for path in candidates
+                  if mentions_home(path) and not unchanged_from_wheel(path))
 
 
 if __name__ == "__main__":

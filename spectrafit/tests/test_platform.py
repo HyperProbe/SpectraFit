@@ -224,6 +224,31 @@ def test_workers_exit_after_parent_is_force_terminated(tmp_path):
                 kernel.CloseHandle(handle)
 
 
+def test_packaging_accepts_published_metadata_that_names_a_runner_home(tmp_path):
+    """numpy's DELVEWHEEL record names C:\\Users\\runneradmin, the home folder of a GitHub-hosted build too.
+    It is byte-identical to the published wheel (RECORD hash), so it is not a leak; once changed, it is."""
+    pytest.importorskip("PyInstaller")
+    import base64
+    import hashlib
+    import importlib.util
+
+    script = Path(__file__).resolve().parents[1] / "packaging" / "windows" / "package_windows.py"
+    spec = importlib.util.spec_from_file_location("package_windows", script)
+    package_windows = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(package_windows)
+    app = tmp_path / "SpectraFit"
+    info = app / "_internal" / "numpy-2.5.5.dist-info"
+    info.mkdir(parents=True)
+    delvewheel = info / "DELVEWHEEL"
+    delvewheel.write_bytes(b"Version: 1.11.2\nArguments: ['C:\\\\Users\\\\runneradmin\\\\AppData\\\\Local\\\\Temp']\n")
+    digest = base64.urlsafe_b64encode(hashlib.sha256(delvewheel.read_bytes()).digest()).rstrip(b"=").decode()
+    (info / "RECORD").write_text(f"numpy-2.5.5.dist-info/DELVEWHEEL,sha256={digest},{delvewheel.stat().st_size}\n"
+                                 "numpy-2.5.5.dist-info/RECORD,,\n", encoding="utf-8")
+    assert package_windows.personal_paths(app, "C:/Users/runneradmin") == []
+    delvewheel.write_bytes(delvewheel.read_bytes() + b"changed on this computer\n")
+    assert package_windows.personal_paths(app, "C:/Users/runneradmin") == ["_internal/numpy-2.5.5.dist-info/DELVEWHEEL"]
+
+
 def test_packaging_detects_build_computer_home_folder(tmp_path):
     pytest.importorskip("PyInstaller")
     import importlib.util
