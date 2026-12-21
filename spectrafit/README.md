@@ -104,7 +104,7 @@ The differential Beer–Lambert law fits *changes* relative to a reference spect
 | a and b free | ΔA = PL · M Δc + s · [a (λ/λ₀)^−b − a₀ (λ/λ₀)^−b₀] | Δc, a ∈ [0, a_max], b ∈ [0, b_max] |
 | δ-P1 reflectance | ΔA = A(μa, μs′) − A(μa,ref, μs′,ref), with A = −ln R_d from the δ-P1 model (below) | Δc, b ∈ [0, b_max], and a unless it is held |
 
-Without a reference only the δ-P1 reflectance model is available; it is applied to A = −ln R, with concentrations ≥ 0 and an optional constant offset G. Here M holds the absorption spectra (natural log, cm⁻¹ per concentration unit) and PL is the pathlength in cm. The scattering factor is s = 1/(1 − g) = 10, and λ₀ = 500 nm (both editable under *Advanced*).
+Without a reference only the δ-P1 reflectance model is available; it is applied to A = −ln R, with concentrations ≥ 0 and an optional constant offset G. Here M holds the absorption spectra (natural log, cm⁻¹ per concentration unit) and PL is the pathlength in cm. The scattering factor is s = 1/(1 − g), with the same anisotropy g as the tissue optics (default 0.9, so s = 10, as in the paper code), and λ₀ = 500 nm (both editable under *Advanced*; an s entered there overrides 1/(1 − g)).
 
 The first three are Beer–Lambert models: one pathlength curve is used for every pixel. The pathlength multiplies the absorption only, as in the modified Beer–Lambert law (A = PL · μa + G). The scattering term is an empirical approximation of the attenuation caused by scattering (the G term). The Beer–Lambert models need a reference, because the pathlength options give the differential pathlength ∂A/∂μa, which describes changes and not the absolute attenuation.
 
@@ -134,10 +134,10 @@ All options work with any chromophore set, including new chromophores. For the m
 
 ### Tab 4 · Chromophores
 
-Tick the absorbers to fit. The checks on this tab use the fit range and model chosen in tab 3, so set those first. Built in (from the [White Monte Carlo framework](https://github.com/CCaredda/White-Monte-Carlo/tree/main/spectra), 400–1000 nm): HbO2, HHb, oxCCO, redCCO, water, fat, and oxidised/reduced cytochromes b and c.
+Tick the absorbers to fit. The checks on this tab use the fit range and model chosen in tab 3, so set those first. Built in (from the [White Monte Carlo framework](https://github.com/CCaredda/White-Monte-Carlo/tree/main/spectra) and the [UCL BORL spectra](https://github.com/multimodalspectroscopy/UCL-NIR-Spectra), 400–1000 nm; oxCCO and redCCO 500–1000 nm): HbO2, HHb, oxCCO, redCCO, water, fat, and oxidised/reduced cytochromes b and c. With oxCCO or redCCO selected, the fit range starts at 500 nm at the earliest (no measured absolute CCO spectrum below 500 nm is included).
 
 * **Baseline:** the typical tissue concentration (gray-matter values by default). It is used by the δ-P1 and Jacques pathlength models, by the δ-P1 reflectance model (as the composition of the reference and the starting point of every pixel), and for StO₂ in differential mode (with a constant pathlength the fitted changes assume that pathlength, e.g. 1 cm = unitary, and the StO₂ label says so). You can edit it in the table.
-* **± resolvable:** the smallest change the fit can resolve (one standard deviation) for noise of 0.001 in ΔA, with the current wavelength range and model (for the δ-P1 reflectance model, at the baseline tissue; held chromophores show *held*). Green means small compared with the baseline; orange or red means the data will hardly constrain that chromophore.
+* **± resolvable:** the smallest change the fit can resolve (one standard deviation) for noise of 0.001 in ΔA, with the current wavelength range, model and pathlength (for the Beer–Lambert models, with the pathlength curve of tab 3, since the change a fit resolves scales with 1/pathlength; for the δ-P1 reflectance model, at the baseline tissue; held chromophores show *held*; *–* means the pathlength cannot be computed for the range yet). Green means small compared with the baseline; orange or red means the data will hardly constrain that chromophore.
 * The plot shows the selected spectra over the fit range. The coloured dot warns when two spectra are too similar to be separated.
 
 **Adding a new chromophore:** *Add chromophore from file…*, choose a two-column text/CSV file (wavelength in nm, value), give it a name and say what the values are:

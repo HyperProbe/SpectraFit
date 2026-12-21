@@ -104,7 +104,7 @@ def make_cube(shape=(64, 64), wavelengths: Optional[np.ndarray] = None,
     wl = HYPERPROBE_DEFAULT_WAVELENGTHS.copy() if wavelengths is None else np.asarray(wavelengths, float)
     lib = ChromophoreLibrary(include_user_dir=False)
     chroms = [lib.get(n) for n in chromophores]
-    # tabulated range only covers 400–1000 nm: hold the end values outside it
+    # the tabulated ranges cover 400–1000 nm (oxCCO, redCCO: 500–1000 nm): hold the end values outside them
     M = np.column_stack([c.absorption(np.clip(wl, *c.range)) for c in chroms])
     PL = np.ones_like(wl) if pathlength is None else np.asarray(pathlength, float)
     H, W = shape

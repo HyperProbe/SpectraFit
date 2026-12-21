@@ -275,11 +275,17 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
     # ---- model
     m = cfg.model
     problem = Problem(wavelengths=wl, M=M, names=names, mode=m.mode, absolute=absolute,
-                      offset=m.absolute_offset, scattering_scale=m.scattering_scale, lambda0=m.lambda0,
+                      offset=m.absolute_offset, scattering_scale=cfg.scattering_scale(), lambda0=m.lambda0,
                       a_max=m.a_max, b_max=m.b_max, fixed_b=m.fixed_b)
     dp1_model = m.mode == DELTA_P1_MODEL
     if dp1_model:
         notes += _setup_delta_p1(problem, cfg, names, baselines)
+    elif problem.has_scatter and m.scattering_scale:
+        g_s = 1.0 - 1.0 / problem.scattering_scale
+        if abs(g_s - cfg.pathlength.tissue.g) > 1e-3:
+            notes.append(f"Note: the scattering factor is set to {problem.scattering_scale:g} (model.scattering_scale), "
+                         f"i.e. 1/(1 − g) with g = {g_s:.3g}, while the tissue anisotropy is g = "
+                         f"{cfg.pathlength.tissue.g:g}. Leave model.scattering_scale empty to use one anisotropy.")
     free = problem.free_mask()
     n_params = int(free.sum())
     if wl.size <= n_params:

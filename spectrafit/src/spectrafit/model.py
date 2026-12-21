@@ -71,8 +71,8 @@ class Problem:
     """Scattering of the reference: free_scattering (grid search or manual), and in the δ-P1 model the
     reference tissue's μs′ = a0 (λ/λ0)^−b0, which is also every pixel's starting point."""
     # δ-P1 reflectance model only
-    g: float = 0.85
-    """Anisotropy of the tissue."""
+    g: float = 0.9
+    """Anisotropy of the tissue (the same g gives the default scattering_scale 1/(1 − g) = 10)."""
     boundary_k: float = 2.6987
     """δ-P1 boundary factor k(n) (spectrafit.dp1.carp_boundary_factor)."""
     baselines: Optional[np.ndarray] = None

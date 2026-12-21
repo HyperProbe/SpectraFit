@@ -237,7 +237,7 @@ def _dp1_cube(tmp_path, shape=(8, 9), n_frames=1, held=(), a_free=False, noise=0
     lib = ChromophoreLibrary(include_user_dir=False)
     chroms = [lib.get(n) for n in CHROMS]
     base = np.array([c.baseline for c in chroms])
-    wl = np.arange(400.0, 1001.0, 5.0)
+    wl = np.arange(500.0, 1001.0, 5.0)  # the CCO spectra start at 500 nm
     M = absorption_matrix(chroms, wl)
     rng = np.random.default_rng(seed)
     n = n_frames * shape[0] * shape[1]
@@ -255,7 +255,7 @@ def _dp1_cube(tmp_path, shape=(8, 9), n_frames=1, held=(), a_free=False, noise=0
     if n_frames > 1:
         ref = np.unique(np.concatenate([ref, np.arange(shape[0] * shape[1])]))  # all of frame 0
     c[ref], a[ref], b[ref] = base, 40.8, 3.089
-    R = np.exp(-dp1.attenuation(c @ M.T, a[:, None] * (wl / 500) ** -b[:, None], 0.85, dp1.carp_boundary_factor(1.36)))
+    R = np.exp(-dp1.attenuation(c @ M.T, a[:, None] * (wl / 500) ** -b[:, None], 0.9, dp1.carp_boundary_factor(1.36)))
     R = R * (1 + noise * rng.standard_normal(R.shape))
     cube = R.reshape(n_frames, shape[0], shape[1], wl.size)
     truth = {"c": c.reshape(n_frames, *shape, -1), "a": a.reshape(n_frames, *shape), "b": b.reshape(n_frames, *shape),
@@ -319,7 +319,7 @@ def test_dp1_model_recovery(tmp_path, ref):
     sel = np.isin(t["wl"], res.wavelengths)
     mua = t["c"][f] @ t["M"][sel].T
     mus = t["a"][f][..., None] * (res.wavelengths / 500) ** -t["b"][f][..., None]
-    np.testing.assert_allclose(res.pathlength[f], dp1.pathlength(mua, mus, 0.85, dp1.carp_boundary_factor(1.36)),
+    np.testing.assert_allclose(res.pathlength[f], dp1.pathlength(mua, mus, 0.9, dp1.carp_boundary_factor(1.36)),
                                rtol=1e-3)
     assert any(n.startswith("Absolute scale anchored by: scattering amplitude held") for n in res.notes)
     assert np.all(np.isnan(res.maps["se_a"]))  # held parameters have no standard error
@@ -809,3 +809,34 @@ def test_held_chromophore_names_ignore_case(tmp_path):
     cfg.model.held_chromophores = ["Waterr"]
     with pytest.raises(ValueError, match="not selected: Waterr"):
         run(cfg)
+
+
+def test_cco_spectra_measured_from_500_nm():
+    """oxCCO and redCCO start at 500 nm (no zero padding), join smoothly at 520 nm and keep the α band at 605 nm."""
+    lib = ChromophoreLibrary(include_user_dir=False)
+    for name in ("oxCCO", "redCCO"):
+        c = lib.get(name)
+        assert c.range == (500.0, 1000.0)
+        assert np.all(c.values > 0)
+        v = c.absorption([519.0, 520.0])
+        assert abs(v[0] / v[1] - 1) < 0.01  # Lübbers/Heinrich below 520 nm is scaled to meet Moody at 520 nm
+    d605 = (lib.get("redCCO").absorption([605.0]) - lib.get("oxCCO").absorption([605.0]))[0] / math.log(10)
+    assert abs(d605 - 23.7) < 0.5  # reduced − oxidised at 605 nm, mM⁻¹ cm⁻¹ (base 10)
+
+
+def test_one_anisotropy_sets_the_scattering_factor(tmp_path):
+    """The Beer–Lambert scattering factor is 1/(1 − g) with the tissue g unless a value is given explicitly."""
+    cfg = Config()
+    assert cfg.pathlength.tissue.g == 0.9 and cfg.model.scattering_scale is None
+    assert cfg.scattering_scale() == pytest.approx(10.0)
+    cfg.pathlength.tissue.g = 0.85
+    assert cfg.scattering_scale() == pytest.approx(1 / 0.15)
+    cfg.model.scattering_scale = 10.0  # settings files of earlier versions: the explicit value is kept
+    assert cfg.scattering_scale() == 10.0
+    sim = make_cube(shape=(6, 6), mode="fixed_b", seed=2, scattering_scale=10.0)
+    mat = write_mat(tmp_path / "s.mat", sim["cube"], sim["wavelengths"])
+    run_cfg = _cfg(tmp_path, mat, mode="fixed_b", model__scattering_scale=10.0)
+    run_cfg.pathlength.tissue.g = 0.85
+    res = run(run_cfg)
+    assert res.problem.scattering_scale == 10.0
+    assert any("tissue anisotropy is g = 0.85" in n for n in res.notes)

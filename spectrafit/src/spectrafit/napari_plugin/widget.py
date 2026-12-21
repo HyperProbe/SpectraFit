@@ -24,7 +24,7 @@ from ..chromophores import (UNIT_DESCRIPTIONS, Chromophore, ChromophoreLibrary, 
                             user_dir, write_chromophore_file)
 from .. import dp1
 from ..config import (DELTA_P1_MODEL, MODE_LABELS, PATHLENGTH_LABELS, PATHLENGTH_MODES, REFERENCE_LABELS,
-                      REFERENCE_TYPES, Config)
+                      REFERENCE_TYPES, Config, PathlengthSettings, TissueSettings)
 from ..io import inspect_file, read_spectrum_file, resolve_files
 from ..paths import find_guide
 from ..pathlength import JACQUES_TISSUES, global_pathlength
@@ -748,7 +748,7 @@ class SpectraFitWidget(QWidget):
         self.chrom_table.setHorizontalHeaderLabels(["Fit", "Chromophore", "Baseline", "Unit", "± resolvable"])
         self.chrom_table.horizontalHeaderItem(4).setToolTip(
             "Smallest change the fit can resolve (1 standard deviation) for noise of 0.001 in ΔA, "
-            "with the current wavelength range and model. Orange/red: large compared with the baseline.")
+            "with the current wavelength range, model and pathlength. Orange/red: large compared with the baseline.")
         header = self.chrom_table.horizontalHeader()
         for col, mode in ((0, QHeaderView.ResizeMode.ResizeToContents), (1, QHeaderView.ResizeMode.ResizeToContents),
                           (2, QHeaderView.ResizeMode.Interactive), (3, QHeaderView.ResizeMode.ResizeToContents),
@@ -876,6 +876,14 @@ class SpectraFitWidget(QWidget):
         mode = self.mode_combo.currentData() if hasattr(self, "mode_combo") else "no_scattering"
         lam0 = self.lambda0.value() if hasattr(self, "lambda0") else 500.0
         held = set()
+        pl_missing = False
+        if mode != DELTA_P1_MODEL and hasattr(self, "jacques_tissue"):  # the pathlength widgets exist
+            # Beer–Lambert models: the fit's absorption columns are PL·M, so the resolvable change scales with 1/PL
+            PL = self._fit_pathlength(names, chroms, wl, M)
+            if PL is None:
+                pl_missing = True
+            else:
+                cols = [PL[:, None] * M]
         if mode == DELTA_P1_MODEL and hasattr(self, "t_a"):
             held = set(match_names(_parse_names(self.dp1_held.text()), names)[0])
             cols = self._dp1_sensitivities(names, chroms, wl, M, lam0, held)
@@ -898,9 +906,16 @@ class SpectraFitWidget(QWidget):
             if name not in names:
                 item.setText("")
                 continue
+            item.setToolTip("")
             if name in held:
                 item.setText("held")
                 item.setForeground(QColor("#8a8a8a"))
+                continue
+            if pl_missing:
+                item.setText("–")
+                item.setForeground(QColor("#8a8a8a"))
+                item.setToolTip("The pathlength cannot be computed for this fit range yet (choose a pathlength file, "
+                                "or check that the table covers the range: 'Plot pathlength' shows why).")
                 continue
             col = fitted.index(name)
             item.setText(f"{lim[col]:.2g}")
@@ -911,6 +926,27 @@ class SpectraFitWidget(QWidget):
                 colour = "#2e7d32" if ratio < 0.05 else ("#e65100" if ratio < 0.5 else "#c62828")
             item.setForeground(QColor(colour) if colour else QColor("#8a8a8a"))
         self.chrom_table.blockSignals(False)
+
+    def _scat_scale_follow_g(self, *_):
+        """Keep the scattering factor at 1/(1 − g) when the anisotropy changes (one anisotropy for the whole program)."""
+        if hasattr(self, "scat_scale"):
+            self.scat_scale.setValue(1.0 / (1.0 - self.t_g.value()))
+
+    def _fit_pathlength(self, names, chroms, wl, M):
+        """The pathlength curve (cm) a Beer–Lambert fit would use on these wavelengths, or None when it cannot be
+        computed yet (no pathlength file chosen, a table that does not cover the range, baseline tissue that does not
+        absorb everywhere)."""
+        _, overrides = self._selected_chromophores()
+        base = np.array([overrides.get(n, c.baseline) for n, c in zip(names, chroms)], float)
+        settings = PathlengthSettings(
+            mode=self.pl_mode.currentData(), constant=self.pl_const.value(),
+            file=self.pl_file.text().strip() or None, jacques_tissue=self.jacques_tissue.currentText(),
+            tissue=TissueSettings(a=self.t_a.value(), b=self.t_b.value(), g=self.t_g.value(), n=self.t_n.value()))
+        try:
+            PL = global_pathlength(settings, wl, M, base)
+        except Exception:
+            return None
+        return PL if np.all(np.isfinite(PL)) and np.all(PL > 0) else None
 
     def _dp1_sensitivities(self, names, chroms, wl, M, lam0, held):
         """Columns of the δ-P1 model's Jacobian at the baseline tissue: pathlength·spectrum for each fitted
@@ -1023,12 +1059,13 @@ class SpectraFitWidget(QWidget):
         self.pl_const_label = QLabel("Pathlength")
         pf.addRow(self.pl_const_label, self.pl_const)
         self.pl_file = QLineEdit()
-        self.pl_file_row = _browse_row(self.pl_file, lambda: self._browse_into(self.pl_file, "*.csv *.txt"))
+        self.pl_file_row = _browse_row(self.pl_file, lambda: (self._browse_into(self.pl_file, "*.csv *.txt"),
+                                                              self._update_chromophore_plot()))
         self.pl_file_label = QLabel("File (nm, cm)")
         pf.addRow(self.pl_file_label, self.pl_file_row)
         self.t_a = _dspin(0, 1e4, 40.8, 1, 3)
         self.t_b = _dspin(0, 10, 3.089, 0.05, 3)
-        self.t_g = _dspin(0, 0.999, 0.85, 0.01, 3)
+        self.t_g = _dspin(0, 0.999, 0.9, 0.01, 3)
         self.t_n = _dspin(1, 2, 1.36, 0.01, 3)
         for spin in (self.t_a, self.t_b, self.t_g, self.t_n):  # the δ-P1 model's '± resolvable' depends on them
             spin.valueChanged.connect(self._update_chromophore_plot)
@@ -1039,6 +1076,11 @@ class SpectraFitWidget(QWidget):
         self.jacques_tissue = _combo(list(JACQUES_TISSUES))
         self.jacques_label = QLabel("Jacques parameters")
         pf.addRow(self.jacques_label, self.jacques_tissue)
+        # the Beer–Lambert models' '± resolvable' depends on the pathlength
+        self.pl_mode.currentIndexChanged.connect(self._update_chromophore_plot)
+        self.pl_const.valueChanged.connect(self._update_chromophore_plot)
+        self.pl_file.editingFinished.connect(self._update_chromophore_plot)
+        self.jacques_tissue.currentIndexChanged.connect(self._update_chromophore_plot)
         self.pl_hint = _hint("")
         pf.addRow(self.pl_hint)
         b_pl = QPushButton("Plot pathlength")
@@ -1069,6 +1111,9 @@ class SpectraFitWidget(QWidget):
         self.b_max = _dspin(0.1, 20, 5, 0.1, 3)
         af.addRow(self._pair("a max", self.a_max, "b max", self.b_max))
         self.scat_scale = _dspin(0.001, 1e4, 10, 1, 4)
+        self.scat_scale.setToolTip("Factor s of the scattering term of the Beer–Lambert models. It follows the anisotropy "
+                                   "g of the tissue optics (s = 1/(1 − g)); enter another value to override it.")
+        self.t_g.valueChanged.connect(self._scat_scale_follow_g)
         self.lambda0 = _dspin(100, 3000, 500, 10, 1, " nm")
         af.addRow("Scattering factor 1/(1−g)", self.scat_scale)
         af.addRow("λ0 of a·(λ/λ0)^−b", self.lambda0)
@@ -1757,7 +1802,10 @@ class SpectraFitWidget(QWidget):
         rs.a0, rs.b0 = self.a0.value(), self.b0.value()
         rs.a_steps, rs.b_steps, rs.grid_binning = self.a_steps.value(), self.b_steps.value(), self.grid_bin.value()
         m.a_max, m.b_max = self.a_max.value(), self.b_max.value()
-        m.scattering_scale, m.lambda0 = self.scat_scale.value(), self.lambda0.value()
+        # empty = 1/(1 − g) from the tissue anisotropy; a number only when it was overridden
+        s, s_g = self.scat_scale.value(), 1.0 / (1.0 - self.t_g.value())
+        m.scattering_scale = None if abs(s - s_g) <= 1e-4 * max(1.0, s_g) else s
+        m.lambda0 = self.lambda0.value()
         m.absolute_offset = self.abs_offset.isChecked()
         m.fix_scattering_amplitude = self.dp1_fix_a.isChecked()
         m.held_chromophores = _parse_names(self.dp1_held.text())
@@ -1847,7 +1895,6 @@ class SpectraFitWidget(QWidget):
         self.grid_bin.setValue(rs.grid_binning)
         self.a_max.setValue(m.a_max)
         self.b_max.setValue(m.b_max)
-        self.scat_scale.setValue(m.scattering_scale)
         self.lambda0.setValue(m.lambda0)
         self.abs_offset.setChecked(m.absolute_offset)
         self.dp1_fix_a.setChecked(m.fix_scattering_amplitude)
@@ -1859,6 +1906,7 @@ class SpectraFitWidget(QWidget):
         self.t_a.setValue(p.tissue.a)
         self.t_b.setValue(p.tissue.b)
         self.t_g.setValue(p.tissue.g)
+        self.scat_scale.setValue(cfg.scattering_scale())  # after g: an override in the file wins
         self.t_n.setValue(p.tissue.n)
         self.jacques_tissue.setCurrentText(p.jacques_tissue)
         _set_combo_data(self.solver_method, cfg.solver.method)

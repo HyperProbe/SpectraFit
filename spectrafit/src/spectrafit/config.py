@@ -143,8 +143,10 @@ class ModelSettings:
     reference_scattering: ScatteringReference = field(default_factory=ScatteringReference)
     a_max: float = 100.0
     b_max: float = 5.0
-    scattering_scale: float = 10.0
-    """Factor in front of the scattering term, 1/(1-g) with g = 0.9 in the paper code."""
+    scattering_scale: Optional[float] = None
+    """Factor s in front of the empirical scattering term of the Beer–Lambert models. Empty = 1/(1 − g) with the
+    tissue anisotropy g (pathlength.tissue.g), so the whole program uses one anisotropy; with the default g = 0.9
+    this is 10, as in the paper code. A number overrides it (settings files of earlier versions store 10)."""
     lambda0: float = 500.0
     """Reference wavelength (nm) of the power law a·(λ/λ0)^-b."""
     absolute_offset: bool = True
@@ -164,7 +166,8 @@ class TissueSettings:
     Used by the δ-P1 and Jacques pathlength models and by the δ-P1 reflectance model."""
     a: float = 40.8
     b: float = 3.089
-    g: float = 0.85
+    g: float = 0.9
+    """Anisotropy. Also sets the scattering factor 1/(1 − g) of the Beer–Lambert models (model.scattering_scale)."""
     n: float = 1.36
 
 
@@ -220,6 +223,11 @@ class Config:
     solver: SolverSettings = field(default_factory=SolverSettings)
     mask: MaskSettings = field(default_factory=MaskSettings)
     output: OutputSettings = field(default_factory=OutputSettings)
+
+    def scattering_scale(self) -> float:
+        """Factor s of the Beer–Lambert scattering term: model.scattering_scale if set, else 1/(1 − g)."""
+        s = self.model.scattering_scale
+        return float(s) if s else 1.0 / (1.0 - float(self.pathlength.tissue.g))
 
     # ------------------------------------------------------------------ I/O
     def to_dict(self) -> dict:
@@ -292,6 +300,9 @@ class Config:
         if self.pathlength.mode == "table_file" and self.model.mode != DELTA_P1_MODEL:
             _check(bool(self.pathlength.file), "pathlength.file is required for mode 'table_file'")
         _check(int(self.solver.max_iterations) >= 1, "solver.max_iterations must be 1 or larger")
+        _check(0.0 <= self.pathlength.tissue.g < 1.0, "pathlength.tissue.g (anisotropy) must be in [0, 1)")
+        _check(self.model.scattering_scale is None or self.model.scattering_scale > 0,
+               "model.scattering_scale must be positive, or empty for 1/(1 − g)")
         _check(self.reference.type != "none" or self.model.mode == DELTA_P1_MODEL,
                "Fitting without a reference (absolute attenuation) is only available with the δ-P1 reflectance "
                f"model (model.mode: {DELTA_P1_MODEL}). The Beer–Lambert models describe changes relative to a "
@@ -299,7 +310,6 @@ class Config:
                "absolute attenuation. Choose a reference, or the δ-P1 reflectance model.")
         if self.model.mode == DELTA_P1_MODEL:
             t = self.pathlength.tissue
-            _check(0.0 <= t.g < 1.0, "pathlength.tissue.g (anisotropy) must be in [0, 1)")
             _check(1.0 <= t.n <= 2.0, "pathlength.tissue.n (refractive index) must be between 1 and 2")
             _check(t.a > 0, "pathlength.tissue.a (μs′ at 500 nm) must be positive")
             _check(isinstance(self.model.held_chromophores, list),
