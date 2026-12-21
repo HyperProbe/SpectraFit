@@ -6,7 +6,7 @@ It is the user-facing version of the fitting code in this repository (branch `d4
 
 ![SpectraFit after fitting the simulated example](docs/screenshot.png)
 
-*SpectraFit after fitting the simulated example. **1** The five tabs with all settings, used from left to right. **2** The image with the chosen map, here the change in total haemoglobin (ΔHbT); the cyan cross is the reference pixel, the small square the inspected pixel. **3** The Fit inspector: measured and fitted attenuation of the inspected pixel, with the contribution of each chromophore. **4** The result maps: click a name to show it.*
+*SpectraFit after fitting the simulated example (`spectrafit example`, section 4). **1** The five tabs with all settings, used from left to right. **2** The image with the chosen map, here the change in total haemoglobin (ΔHbT); the cyan cross is the reference pixel, the small square the inspected pixel. **3** The Fit inspector: measured and fitted attenuation of the inspected pixel, with the contribution of each chromophore. **4** The result maps: click a name to show it.*
 
 ---
 
@@ -59,25 +59,7 @@ If SpectraFit does not start, a message tells you where its log file is. Please 
 
 ---
 
-## 2. Try it with the example first
-
-On macOS and Linux, type this in a Terminal:
-
-```bash
-spectrafit example ~/spectrafit_example
-```
-
-On Windows, open *Windows PowerShell* from the Start menu, paste this line and press Enter. It creates the folder `spectrafit_example` in your user folder (`C:\Users\<your name>`):
-
-```powershell
-& "$env:LOCALAPPDATA\Programs\SpectraFit\SpectraFit-cli.exe" example "$HOME\spectrafit_example"
-```
-
-This writes a simulated 160×160 image of tissue with blood vessels (`example_cube.mat`, 385–1015 nm in 5 nm steps), the true maps used to make it, and matching settings with the reference pixel in vessel-free tissue. In the program, click **Load settings…**, choose `example_settings.yaml`, then **Load data** (tab 1) and **Run fit** (tab 5). The haemoglobin maps should match `example_truth.npz` closely. You will also see warnings that water and fat cannot be determined between 530 and 750 nm (see section 6), and that a constant pathlength is used in a range where the tissue's pathlength varies strongly (the example was simulated with a constant pathlength, so here it fits).
-
----
-
-## 3. Using the program
+## 2. Using the program
 
 The panel on the right has five tabs, used in order (the **User guide** button above them opens this guide). Click any pixel in the image at any time: the **Fit inspector** plots its spectrum, or after a fit the measured and fitted attenuation with each chromophore's contribution (for the δ-P1 reflectance model: the attenuation each causes on its own; these do not add up to the fit). Over the image the mouse pointer becomes a crosshair, and a small yellow square marks the pixel being inspected (zoom in and it frames exactly that pixel).
 
@@ -191,7 +173,7 @@ Press **Run fit**. Progress is shown at the bottom, and *Stop* interrupts. **Pro
 
 ---
 
-## 4. What you get
+## 3. What you get
 
 Each results folder contains:
 
@@ -209,7 +191,7 @@ Maps: one per chromophore (Δc, or c without reference); scattering (`a`, `b`, `
 
 ---
 
-## 5. Command line and batch processing
+## 4. Command line and batch processing
 
 ```bash
 spectrafit                          # open the program
@@ -218,15 +200,16 @@ spectrafit run my_settings.yaml     # run without the interface
 spectrafit run my_settings.yaml --batch "/data/session3/*.mat"   # same settings on every file
 spectrafit new-config               # write a commented settings file to edit
 spectrafit chromophores             # list available chromophores
+spectrafit example ~/spectrafit_example   # simulated test image, its true maps and matching settings
 ```
 
 Paths in a settings file are relative to the file. Pixel coordinates are [row, column] in the original image (before crop and binning), so a settings file stays valid when binning changes.
 
 ---
 
-## 6. Things to know about accuracy
+## 5. Things to know about accuracy
 
-* **Water and fat are barely constrained below ~750 nm.** Their absorption there is tiny, and it can be traded against the scattering term. In the example (530–750 nm, noise 0.1 %) their standard errors are 13 % and 320 % of the typical tissue content, and the program warns about exactly this. Use a range extending into the near infrared (e.g. 500–900 nm) if water and fat matter.
+* **Water and fat are barely constrained below ~750 nm.** Their absorption there is tiny, and it can be traded against the scattering term. In the simulated example (`spectrafit example`; 530–750 nm, noise 0.1 %) their standard errors are 13 % and 320 % of the typical tissue content, and the program warns about exactly this. Use a range extending into the near infrared (e.g. 500–900 nm) if water and fat matter.
 * **Check the standard errors** before interpreting a chromophore map: the run notes list the typical standard error of each chromophore, and a map whose values are not much larger than it is noise. The per-pixel `se_*` maps are in the saved results but not in the map list: they all show the pattern of the fit-residual map, each scaled by its own factor (the error at a pixel is its residual times a factor set by the model), so the residual map shows *where* the fit is less certain and the number shows *how much* for each chromophore.
 * **Haemoglobins and CCO** are well determined in 530–750 nm. On the example, ΔHbO2 is recovered to within 1 % of its range.
 * **Binning** reduces noise as well as run time; 4×4 is a good start for 2048×2048 images.
@@ -235,7 +218,7 @@ Paths in a settings file are relative to the file. Pixel coordinates are [row, c
 
 ---
 
-## 7. For developers: relation to the research code
+## 6. For developers: relation to the research code
 
 The application implements its forward model in `spectrafit.model.Problem.predict()`. The original `src/scattering_model/scatter.py` / `compute_delta_A()` is only an optional validation reference: when that research file is present, a test compares the two implementations (`tests/test_core.py::test_matches_research_code_model`). The application does not import or require it. The δ-P1 and Jacques formulas were converted from the sympy pickles into plain NumPy (`_pathlength_formulas.py`) and checked to give identical values, so sympy and pickle files are no longer needed. The δ-P1 reflectance itself is in `spectrafit.dp1`: Carp et al.'s α + β written over one denominator, which removes the removable singularity of the original form (where μeff equals μt*), with derivatives by complex step. The tissue-baseline δ-P1 pathlength now uses it too; a test checks it against the research code's formula (`test_dp1_reflectance_matches_paper_and_research_pathlength`). Differences:
 
