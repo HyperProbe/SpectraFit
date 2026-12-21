@@ -35,7 +35,7 @@ import math
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -263,3 +263,14 @@ def detection_limits(X: np.ndarray, noise: float = 1e-3) -> np.ndarray:
     except np.linalg.LinAlgError:
         cov = np.linalg.pinv(G)
     return noise * np.sqrt(np.clip(np.diag(cov), 0, None))
+
+
+def match_names(given, names) -> Tuple[List[str], List[str]]:
+    """Match chromophore names typed by the user to the selected ones, ignoring case and spaces at the ends.
+    Returns (matched names as spelled in `names`, names that match none)."""
+    lookup = {n.strip().casefold(): n for n in names}
+    matched, unknown = [], []
+    for g in given:
+        n = lookup.get(str(g).strip().casefold())
+        (matched if n is not None else unknown).append(n if n is not None else str(g))
+    return matched, unknown

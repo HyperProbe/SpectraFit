@@ -15,7 +15,7 @@ import numpy as np
 
 from . import __version__
 from .chromophores import (ChromophoreLibrary, absorption_matrix, collinearity_report, common_range,
-                           read_chromophore_file)
+                           match_names, read_chromophore_file)
 from . import dp1
 from .config import DELTA_P1_MODEL, Config
 from .io import HyperspectralData, load_data
@@ -433,11 +433,11 @@ def _setup_delta_p1(problem: Problem, cfg: Config, names, baselines) -> List[str
         bad = ", ".join(n for n, v in zip(names, baselines) if v < 0)
         raise ValueError(f"The δ-P1 reflectance model needs baseline concentrations ≥ 0 (negative: {bad}).")
     tissue_mu_a(problem.M, baselines)  # the reference tissue must absorb at every wavelength
-    unknown = [h for h in m.held_chromophores if h not in names]
+    held_names, unknown = match_names(m.held_chromophores, names)
     if unknown:
         raise ValueError(f"Chromophores to hold at their baseline must be among the selected ones "
                          f"({', '.join(names)}); not selected: {', '.join(unknown)}.")
-    held = np.array([n in m.held_chromophores for n in names], bool)
+    held = np.array([n in held_names for n in names], bool)
     if not m.fix_scattering_amplitude and not np.any(held & (baselines > 0)):
         raise ValueError("The δ-P1 reflectance model needs an anchor for the absolute scale: hold the scattering "
                          "amplitude a fixed, or hold a chromophore with a baseline above 0 (e.g. water, with a fit "

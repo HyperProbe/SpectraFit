@@ -121,7 +121,7 @@ In the *a and b free* model the reference's own scattering (a₀, b₀) is neede
 | Option | Pathlength used | Name in the paper code |
 |---|---|---|
 | Constant | the value given (1 cm = unitary). In tissue the pathlength varies strongly with wavelength below about 650 nm (gray matter: about 0.1 cm at 550 nm, 1.4 cm at 700 nm); there a constant can mix up the chromophores, and the run notes warn about it | `ones` |
-| Gray-matter table | measured gray-matter curve, 450–950 nm | `pathlength_from_wavelength` |
+| Gray matter (fixed curve) | measured gray-matter curve, 450–950 nm; the same whatever the baselines and tissue optics | `pathlength_from_wavelength` |
 | Table from my own file | your curve: wavelength (nm), pathlength (cm) | – |
 | δ-P1 model, tissue baseline | from μa = Σ baseline · spectrum and μs′ = a (λ/500)^−b, with anisotropy g and refractive index n | `gray_matter_delta_p1` |
 | Jacques model, tissue baseline | same tissue optics, Jacques model (gray matter / tumour / blood vessel / general parameters) | `gray_matter_jacques` |
