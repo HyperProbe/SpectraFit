@@ -22,7 +22,9 @@ from qtpy.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QD
 from ..chromophores import (UNIT_DESCRIPTIONS, Chromophore, ChromophoreLibrary, absorption_matrix, builtin_dir,
                             collinearity_report, common_range, detection_limits, read_chromophore_file, user_dir,
                             write_chromophore_file)
-from ..config import (MODE_LABELS, PATHLENGTH_LABELS, PATHLENGTH_MODES, REFERENCE_LABELS, REFERENCE_TYPES, Config)
+from .. import dp1
+from ..config import (DELTA_P1_MODEL, MODE_LABELS, PATHLENGTH_LABELS, PATHLENGTH_MODES, REFERENCE_LABELS,
+                      REFERENCE_TYPES, Config)
 from ..io import inspect_file, read_spectrum_file, resolve_files
 from ..paths import find_guide
 from ..pathlength import JACQUES_TISSUES, global_pathlength
@@ -876,8 +878,15 @@ class SpectraFitWidget(QWidget):
         cols = [M]
         mode = self.mode_combo.currentData() if hasattr(self, "mode_combo") else "no_scattering"
         lam0 = self.lambda0.value() if hasattr(self, "lambda0") else 500.0
+        held = set()
+        if mode == DELTA_P1_MODEL and hasattr(self, "t_a"):
+            held = set(_parse_names(self.dp1_held.text())) & set(names)
+            cols = self._dp1_sensitivities(names, chroms, wl, M, lam0, held)
+            if cols is None:  # baseline tissue does not absorb everywhere: plain spectra instead
+                cols = [M[:, [k for k, n in enumerate(names) if n not in held]]]
+        fitted = [n for n in names if n not in held]  # order of the chromophore columns
         b = self.fixed_b.value() if mode == "fixed_b" else (self.b0.value() if hasattr(self, "b0") else 1.0)
-        if mode != "no_scattering":
+        if mode not in ("no_scattering", DELTA_P1_MODEL):
             S = (wl / lam0) ** (-b)
             cols.append(S[:, None])
             if mode == "free_scattering":
@@ -892,15 +901,36 @@ class SpectraFitWidget(QWidget):
             if name not in names:
                 item.setText("")
                 continue
-            k = names.index(name)
-            item.setText(f"{lim[k]:.2g}")
-            base = chroms[k].baseline
+            if name in held:
+                item.setText("held")
+                item.setForeground(QColor("#8a8a8a"))
+                continue
+            col = fitted.index(name)
+            item.setText(f"{lim[col]:.2g}")
+            base = chroms[names.index(name)].baseline
             colour = None
             if base > 0:
-                ratio = lim[k] / base
+                ratio = lim[col] / base
                 colour = "#2e7d32" if ratio < 0.05 else ("#e65100" if ratio < 0.5 else "#c62828")
             item.setForeground(QColor(colour) if colour else QColor("#8a8a8a"))
         self.chrom_table.blockSignals(False)
+
+    def _dp1_sensitivities(self, names, chroms, wl, M, lam0, held):
+        """Columns of the δ-P1 model's Jacobian at the baseline tissue: pathlength·spectrum for each fitted
+        chromophore, then a (if fitted) and b. None when the baseline tissue does not absorb at every wavelength."""
+        _, overrides = self._selected_chromophores()
+        base = np.array([overrides.get(n, c.baseline) for n, c in zip(names, chroms)], float)
+        mu_a = M @ base
+        if np.any(~np.isfinite(mu_a)) or np.any(mu_a <= 0):
+            return None
+        mus = self.t_a.value() * (wl / 500.0) ** (-self.t_b.value())
+        _, dA, dS = dp1.attenuation_and_derivatives(mu_a, mus, self.t_g.value(), dp1.carp_boundary_factor(self.t_n.value()))
+        keep = [k for k, n in enumerate(names) if n not in held]
+        cols = [dA[:, None] * M[:, keep]]
+        if not self.dp1_fix_a.isChecked():  # a = μs′ at λ0, so ∂μs′/∂a = (λ/λ0)^−b
+            cols.append((dS * (wl / lam0) ** (-self.t_b.value()))[:, None])
+        cols.append((-dS * mus * np.log(wl / lam0))[:, None])
+        return cols
 
     def _add_chromophore(self):
         dlg = AddChromophoreDialog(self)
@@ -944,6 +974,21 @@ class SpectraFitWidget(QWidget):
         self.fixed_b = _dspin(0, 10, 1.0, 0.05, 3)
         self.fixed_b_label = QLabel("Scattering power b")
         f1.addRow(self.fixed_b_label, self.fixed_b)
+        self.dp1_fix_a = QCheckBox("hold μs′ amplitude a at the tissue value")
+        self.dp1_fix_a.setChecked(True)
+        self.dp1_fix_a.setToolTip("Reflectance only determines the ratio μs′/μa. Holding a fixes the absolute scale "
+                                  "of concentrations and pathlengths (StO₂ does not depend on it).")
+        self.dp1_fix_a.toggled.connect(self._update_chromophore_plot)
+        self.dp1_anchor_label = QLabel("Absolute scale")
+        f1.addRow(self.dp1_anchor_label, self.dp1_fix_a)
+        self.dp1_held = QLineEdit()
+        self.dp1_held.setPlaceholderText("e.g. water (range up to ~970 nm)")
+        self.dp1_held.setToolTip("Chromophores kept at their baseline concentration instead of fitted, separated by "
+                                 "commas. A held chromophore with absorption in the fit range (water near 970 nm) "
+                                 "can anchor the absolute scale instead of a.")
+        self.dp1_held.editingFinished.connect(self._update_chromophore_plot)
+        self.dp1_held_label = QLabel("Hold at baseline")
+        f1.addRow(self.dp1_held_label, self.dp1_held)
         lay.addLayout(f1)
         self.model_hint = _hint("")
         lay.addWidget(self.model_hint)
@@ -967,6 +1012,7 @@ class SpectraFitWidget(QWidget):
         lay.addWidget(self.refscat_box)
 
         pbox = QGroupBox("Optical pathlength")
+        self.pl_box = pbox
         pf = QFormLayout(pbox)
         self.pl_mode = _combo([PATHLENGTH_LABELS[m] for m in PATHLENGTH_MODES], list(PATHLENGTH_MODES))
         self.pl_mode.currentIndexChanged.connect(self._update_visibility)
@@ -982,6 +1028,8 @@ class SpectraFitWidget(QWidget):
         self.t_b = _dspin(0, 10, 3.089, 0.05, 3)
         self.t_g = _dspin(0, 0.999, 0.85, 0.01, 3)
         self.t_n = _dspin(1, 2, 1.36, 0.01, 3)
+        for spin in (self.t_a, self.t_b, self.t_g, self.t_n):  # the δ-P1 model's '± resolvable' depends on them
+            spin.valueChanged.connect(self._update_chromophore_plot)
         self.tissue_row1 = self._pair("μs′ a", self.t_a, "b", self.t_b)
         self.tissue_row2 = self._pair("g", self.t_g, "n", self.t_n)
         pf.addRow(self.tissue_row1)
@@ -1029,6 +1077,9 @@ class SpectraFitWidget(QWidget):
         af.addRow("Solver", self.solver_method)
         self.b_step = _dspin(0.005, 1, 0.05, 0.01, 3)
         af.addRow("b search step", self.b_step)
+        self.max_iter = _ispin(1, 100000, 100)
+        self.max_iter.setToolTip("δ-P1 reflectance model: iteration limit per pixel (pixels stop as soon as they converge)")
+        af.addRow("δ-P1 iteration limit", self.max_iter)
         for child in self.adv_box.findChildren(QWidget):
             child.setVisible(False)
         self.adv_box.toggled.connect(lambda on: [c.setVisible(on) for c in self.adv_box.findChildren(QWidget)])
@@ -1063,11 +1114,12 @@ class SpectraFitWidget(QWidget):
             baselines = np.array([c.baseline for c in chroms])
             mode = cfg.pathlength.mode
             curves = []  # (wavelengths, pathlength, label)
-            info = PATHLENGTH_LABELS[mode] + "."
+            per_pixel = cfg.model.mode == DELTA_P1_MODEL
+            info = MODE_LABELS[DELTA_P1_MODEL] + "." if per_pixel else PATHLENGTH_LABELS[mode] + "."
             r = self.results
-            if mode.endswith("_pixelwise") and r is not None and r.pathlength.ndim == 4 \
-                    and r.config.pathlength.mode == mode and self.data is not None:
-                # after a fit: the curves the fit actually used
+            if per_pixel and r is not None and r.pathlength.ndim == 4 \
+                    and r.config.model.mode == DELTA_P1_MODEL and self.data is not None:
+                # after a fit: the curves of the fitted pixels
                 steps = self.viewer.dims.current_step
                 frame = int(steps[-3]) if self.data.n_frames > 1 and len(steps) >= 3 else 0
                 frame = min(max(frame, 0), r.pathlength.shape[0] - 1)
@@ -1079,14 +1131,15 @@ class SpectraFitWidget(QWidget):
                     ir, ic = (int(v) for v in self.viewer.layers[INSPECTED].data[0][-2:])
                     if 0 <= ir < H and 0 <= ic < W:
                         curves.append((r.wavelengths, r.pathlength[frame, ir, ic], f"pixel row {ir}, col {ic}"))
-                info += " Curves used by the last fit; click a pixel and press 'Plot pathlength' again to add it."
-            elif mode.endswith("_pixelwise"):
-                # before a fit: the same model for tissue at the baseline concentrations
+                info += (" Pathlengths of the last fit, from each pixel's fitted μa and μs′; click a pixel and press "
+                         "'Plot pathlength' again to add it.")
+            elif per_pixel:
+                # before a fit: the reference tissue (baseline concentrations, tissue μs′)
                 pc = copy.copy(cfg.pathlength)
-                pc.mode = mode.replace("_pixelwise", "")
+                pc.mode = "delta_p1"
                 curves.append((wl, global_pathlength(pc, wl, M, baselines), "tissue at baseline concentrations"))
-                info += (" Example curve for tissue at the baseline concentrations. The fit first uses 1 cm, "
-                         "then computes each pixel's own curve; run the fit to see them.")
+                info += (" Curve for tissue at the baseline concentrations and the tissue μs′. The fit gives every "
+                         "pixel its own curve; run it to see them.")
             else:
                 curves.append((wl, global_pathlength(cfg.pathlength, wl, M, baselines), "used for every pixel"))
         except Exception as e:
@@ -1126,8 +1179,9 @@ class SpectraFitWidget(QWidget):
         self.n_cores_max = resolve_cores(None)  # leaves one core free, capped for Windows process pools
         self.cores = _ispin(1, self.n_cores_max, self.n_cores_max)
         self.cores.setSuffix(f"  of {n_avail}")
-        self.cores.setToolTip(f"Processor cores used by the scattering fit and the a0/b0 grid search (1 to {self.n_cores_max}; "
-                              "one core is left free). The linear models are fast and always use one core.")
+        self.cores.setToolTip(f"Processor cores used by the non-linear fits (a and b free, δ-P1 reflectance) and the a0/b0 "
+                              f"grid search (1 to {self.n_cores_max}; one core is left free). The linear models are fast "
+                              "and always use one core.")
         f.addRow("Processor cores", self.cores)
         lay.addLayout(f)
         row = QHBoxLayout()
@@ -1703,6 +1757,8 @@ class SpectraFitWidget(QWidget):
         m.a_max, m.b_max = self.a_max.value(), self.b_max.value()
         m.scattering_scale, m.lambda0 = self.scat_scale.value(), self.lambda0.value()
         m.absolute_offset = self.abs_offset.isChecked()
+        m.fix_scattering_amplitude = self.dp1_fix_a.isChecked()
+        m.held_chromophores = _parse_names(self.dp1_held.text())
 
         p = cfg.pathlength
         p.mode = self.pl_mode.currentData()
@@ -1713,6 +1769,7 @@ class SpectraFitWidget(QWidget):
 
         cfg.solver.method = self.solver_method.currentData()
         cfg.solver.b_step = self.b_step.value()
+        cfg.solver.max_iterations = self.max_iter.value()
         cfg.solver.cores = None if self.cores.value() >= self.n_cores_max else self.cores.value()
 
         mk = cfg.mask
@@ -1793,6 +1850,8 @@ class SpectraFitWidget(QWidget):
         self.scat_scale.setValue(m.scattering_scale)
         self.lambda0.setValue(m.lambda0)
         self.abs_offset.setChecked(m.absolute_offset)
+        self.dp1_fix_a.setChecked(m.fix_scattering_amplitude)
+        self.dp1_held.setText(", ".join(m.held_chromophores))
         p = cfg.pathlength
         _set_combo_data(self.pl_mode, p.mode)
         self.pl_const.setValue(p.constant)
@@ -1804,6 +1863,7 @@ class SpectraFitWidget(QWidget):
         self.jacques_tissue.setCurrentText(p.jacques_tissue)
         _set_combo_data(self.solver_method, cfg.solver.method)
         self.b_step.setValue(cfg.solver.b_step)
+        self.max_iter.setValue(int(cfg.solver.max_iterations))
         self.cores.setValue(self.n_cores_max if not cfg.solver.cores else min(int(cfg.solver.cores), self.n_cores_max))
         mk = cfg.mask
         self.mask_min_on.setChecked(mk.min_reflectance is not None)
@@ -1975,8 +2035,11 @@ class SpectraFitWidget(QWidget):
             if hasattr(self, "viewer") and name in self.viewer.layers:
                 self.viewer.layers[name].visible = show
         mode = self.mode_combo.currentData()
+        dp1_model = mode == DELTA_P1_MODEL
         self.fixed_b.setVisible(mode == "fixed_b")
         self.fixed_b_label.setVisible(mode == "fixed_b")
+        for wdg in (self.dp1_fix_a, self.dp1_anchor_label, self.dp1_held, self.dp1_held_label):
+            wdg.setVisible(dp1_model)
         self.refscat_box.setVisible(mode == "free_scattering" and t != "none")
         grid = self.refscat_method.currentData() == "grid"
         self.a0_row.setVisible(not grid)
@@ -1987,17 +2050,21 @@ class SpectraFitWidget(QWidget):
             "no_scattering": "ΔA = PL · M Δc. Fast and linear; ignores scattering changes.",
             "fixed_b": "ΔA = PL · (M Δc + s·Δa·(λ/λ0)^−b) with b fixed: only the scattering amplitude change Δa is fitted. Linear and fast.",
             "free_scattering": "ΔA = PL · (M Δc + s·[a(λ/λ0)^−b − a0(λ/λ0)^−b0]): scattering amplitude a and power b are fitted per pixel (as in the paper code).",
+            DELTA_P1_MODEL: "ΔA = A(μa, μs′) − A(reference): the δ-P1 diffuse reflectance of each pixel, with μa = Σ c·spectrum "
+                            "and μs′ = a(λ/λ0)^−b. Non-linear; each pixel gets its own pathlength. The reference is "
+                            "taken as baseline tissue (baselines in tab 4, tissue optics below).",
         }
         self.model_hint.setText(hints[mode] + ("" if t != "none" else "  No reference: absolute A = −ln R, concentrations ≥ 0."))
         pm = self.pl_mode.currentData()
-        self.pl_const.setVisible(pm == "constant")
-        self.pl_const_label.setVisible(pm == "constant")
-        self.pl_file_row.setVisible(pm == "table_file")
-        self.pl_file_label.setVisible(pm == "table_file")
-        tissue = pm in ("delta_p1", "jacques", "delta_p1_pixelwise", "jacques_pixelwise")
-        self.tissue_row1.setVisible(tissue)
-        self.tissue_row2.setVisible(pm.startswith("delta_p1"))
-        jac = pm.startswith("jacques")
+        self.pl_box.setTitle("Tissue optics (the pathlength follows from the model)" if dp1_model else "Optical pathlength")
+        self.pl_mode.setVisible(not dp1_model)
+        self.pl_const.setVisible(pm == "constant" and not dp1_model)
+        self.pl_const_label.setVisible(pm == "constant" and not dp1_model)
+        self.pl_file_row.setVisible(pm == "table_file" and not dp1_model)
+        self.pl_file_label.setVisible(pm == "table_file" and not dp1_model)
+        self.tissue_row1.setVisible(dp1_model or pm in ("delta_p1", "jacques"))
+        self.tissue_row2.setVisible(dp1_model or pm == "delta_p1")
+        jac = pm == "jacques" and not dp1_model
         self.jacques_tissue.setVisible(jac)
         self.jacques_label.setVisible(jac)
         pl_hints = {
@@ -2006,10 +2073,11 @@ class SpectraFitWidget(QWidget):
             "table_file": "Your own curve: two columns, wavelength (nm) and pathlength (cm).",
             "delta_p1": "From baseline tissue optics: μa = Σ baseline·spectrum, μs′ = a(λ/500)^−b.",
             "jacques": "From baseline tissue optics with the Jacques model.",
-            "delta_p1_pixelwise": "Two passes: fit with 1 cm, then each pixel's own μa, μs′ give its pathlength.",
-            "jacques_pixelwise": "Two passes: fit with 1 cm, then each pixel's own μa, μs′ give its pathlength.",
         }
-        self.pl_hint.setText(pl_hints[pm])
+        self.pl_hint.setText(
+            "Baseline tissue: μs′ = a(λ/500 nm)^−b in cm⁻¹, anisotropy g and refractive index n. It is the reference "
+            "tissue and every pixel's starting point; a is held there if ticked above. Each pixel's pathlength comes "
+            "from its fitted μa and μs′." if dp1_model else pl_hints[pm])
 
     def _info(self, msg):
         self.status.setText(msg)
@@ -2030,6 +2098,11 @@ class SpectraFitWidget(QWidget):
         box.setText(text)
         box.setDetailedText("".join(traceback.format_exception(type(e), e, e.__traceback__)))
         box.show()
+
+
+def _parse_names(text: str) -> List[str]:
+    """'water, fat' → ['water', 'fat'] (commas or semicolons separate names)."""
+    return [t.strip() for t in text.replace(";", ",").split(",") if t.strip()]
 
 
 def _parse_intervals(text: str):

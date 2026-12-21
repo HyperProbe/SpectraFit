@@ -14,6 +14,17 @@ Absolute (no reference), y = A = −ln R, concentrations ≥ 0:
 
 s is the scattering scale factor (10 in the research code), G an optional
 constant offset. Units: M in cm⁻¹ per concentration unit, PL in cm.
+
+δ-P1 reflectance model (mode 'delta_p1_reflectance'), non-linear, no pathlength input:
+
+    absolute      A  = A_δP1(μa, μs′) + G
+    differential  ΔA = A_δP1(μa, μs′) − A_δP1(μa,ref, μs′,ref)
+
+with μa = M (c_baseline + Δc) (differential) or M c (absolute), μs′ = a (λ/λ0)^−b, and the
+reference tissue μa,ref = M c_baseline, μs′,ref = a0 (λ/λ0)^−b0. A_δP1 = −ln R_d is the δ-P1
+diffuse reflectance (spectrafit.dp1). Its derivative ∂A/∂μa is each pixel's own pathlength.
+Absolute concentrations are kept ≥ 0. A_δP1 depends only on μs′/μa, so the absolute scale
+needs an anchor: a held at a0, or chromophores held at their baseline.
 """
 
 from __future__ import annotations
@@ -23,11 +34,22 @@ from typing import Callable, Dict, List, Optional
 
 import numpy as np
 
+from . import dp1
+from .config import DELTA_P1_MODEL
 from .solvers import solve_box
 
 Progress = Optional[Callable[[float, str], None]]
 
 GOLDEN = (np.sqrt(5) - 1) / 2
+DP1_A_MIN = 1e-3
+"""Lower bound of the scattering amplitude a (cm⁻¹) in the δ-P1 model; μs′ must stay positive."""
+DP1_GTOL = 1e-8
+"""δ-P1 fast solver: converged when no free parameter's (unit-norm) Jacobian column has a cosine above
+this with the residual, i.e. the projected gradient vanishes."""
+DP1_FTOL = 1e-12
+"""δ-P1 fast solver: converged when an accepted step lowers the cost by less than this fraction."""
+DP1_BLOCK = 4000
+"""δ-P1 model: pixels per block (its Jacobian is stored per pixel, so blocks are kept small)."""
 
 
 @dataclass
@@ -45,11 +67,33 @@ class Problem:
     fixed_b: float = 1.0
     a0: float = 0.0
     b0: float = 0.0
+    """Scattering of the reference: free_scattering (grid search or manual), and in the δ-P1 model the
+    reference tissue's μs′ = a0 (λ/λ0)^−b0, which is also every pixel's starting point."""
+    # δ-P1 reflectance model only
+    g: float = 0.85
+    """Anisotropy of the tissue."""
+    boundary_k: float = 2.6987
+    """δ-P1 boundary factor k(n) (spectrafit.dp1.carp_boundary_factor)."""
+    baselines: Optional[np.ndarray] = None
+    """(K,) baseline concentrations: the reference tissue (differential) and the starting point."""
+    fix_a: bool = True
+    """Hold a at a0 (anchors the absolute scale)."""
+    held: Optional[np.ndarray] = None
+    """(K,) bool: chromophores held at their baseline (Δc = 0, or c = baseline without reference)."""
 
     # ------------------------------------------------------------ parameters
     @property
     def K(self) -> int:
         return self.M.shape[1]
+
+    @property
+    def is_dp1(self) -> bool:
+        return self.mode == DELTA_P1_MODEL
+
+    @property
+    def fits_b(self) -> bool:
+        """The scattering power b is a fitted (non-linear) parameter, stored after the linear ones."""
+        return self.mode in ("free_scattering", DELTA_P1_MODEL)
 
     @property
     def has_scatter(self) -> bool:
@@ -60,6 +104,7 @@ class Problem:
         return self.absolute and self.offset
 
     def linear_names(self) -> List[str]:
+        """Names of the parameters stored before b (in the δ-P1 model they are not linear, but stored alike)."""
         names = list(self.names)
         if self.has_scatter:
             names.append("delta_a" if (self.mode == "fixed_b" and not self.absolute) else "a")
@@ -67,8 +112,25 @@ class Problem:
             names.append("offset")
         return names
 
+    def free_mask(self) -> np.ndarray:
+        """Which parameters (linear ones, then b if fitted) are actually fitted. Only the δ-P1 model holds some fixed."""
+        n = len(self.linear_names()) + int(self.fits_b)
+        free = np.ones(n, bool)
+        if self.is_dp1:
+            if self.held is not None:
+                free[: self.K] = ~np.asarray(self.held, bool)
+            free[self.K] = not self.fix_a
+        return free
+
     def bounds(self):
         K = self.K
+        if self.is_dp1:  # absolute concentrations ≥ 0; μs′ > 0
+            lo = list(np.zeros(K) if self.absolute else -np.asarray(self.baselines, float)) + [DP1_A_MIN]
+            hi = [np.inf] * K + [self.a_max]
+            if self.has_offset:
+                lo.append(-np.inf)
+                hi.append(np.inf)
+            return np.array(lo, float), np.array(hi, float)
         lo = [0.0 if self.absolute else -np.inf] * K
         hi = [np.inf] * K
         if self.has_scatter:
@@ -92,6 +154,8 @@ class Problem:
 
     def design(self, PL: np.ndarray, b=None) -> np.ndarray:
         """Design matrix: (W,P) if PL is (W,) and b scalar, else (N,W,P)."""
+        if self.is_dp1:
+            raise NotImplementedError("The δ-P1 reflectance model is non-linear and has no design matrix.")
         cols = []
         per_pixel = PL.ndim == 2 or (b is not None and np.ndim(b) == 1)
         PLx = PL if PL.ndim == 2 else (PL[None, :] if per_pixel else PL)
@@ -121,14 +185,72 @@ class Problem:
         return y
 
     def predict(self, beta: np.ndarray, PL: np.ndarray, b=None) -> np.ndarray:
+        if self.is_dp1:
+            return self.dp1_evaluate(beta, b, jacobian=False)[0]
         X = self.design(PL, b)
         pred = beta @ X.T if X.ndim == 2 else np.einsum("nwp,np->nw", X, beta)
         if self.mode == "free_scattering" and not self.absolute and self.a0 != 0.0:
             pred = pred - self.scattering_scale * self.a0 * PL * self.power(self.b0)
         return pred
 
+    # ------------------------------------------------------------ δ-P1 reflectance model
+    def reference_optics(self):
+        """μa and μs′ (W,) of the reference tissue: baseline concentrations, μs′ = a0 (λ/λ0)^−b0."""
+        return self.M @ np.asarray(self.baselines, float), self.a0 * self.power(self.b0)
+
+    def pixel_optics(self, beta: np.ndarray, b) -> tuple:
+        """μa and μs′ (N,W) of each pixel from its parameters (δ-P1 model)."""
+        beta = np.atleast_2d(np.asarray(beta, float))
+        c = beta[:, : self.K]
+        if not self.absolute:
+            c = c + np.asarray(self.baselines, float)[None, :]
+        mu_a = c @ self.M.T
+        mu_s = beta[:, self.K][:, None] * self._power2d(b)
+        return mu_a, mu_s
+
+    def _power2d(self, b) -> np.ndarray:
+        """(λ/λ0)^−b as (1,W) for scalar b or (N,W) for b of shape (N,)."""
+        return np.atleast_2d(self.power(np.asarray(b, float)))
+
+    def dp1_evaluate(self, beta: np.ndarray, b, jacobian: bool = True):
+        """δ-P1 model prediction (N,W) and, optionally, its Jacobian (N,W,P+1) w.r.t. the linear-slot
+        parameters then b. Columns of held parameters are zero."""
+        beta = np.atleast_2d(np.asarray(beta, float))
+        mu_a, mu_s = self.pixel_optics(beta, b)
+        if jacobian:
+            A, dA, dS = dp1.attenuation_and_derivatives(mu_a, mu_s, self.g, self.boundary_k)
+        else:
+            A = dp1.attenuation(mu_a, mu_s, self.g, self.boundary_k)
+        if not self.absolute:
+            A = A - dp1.attenuation(*self.reference_optics(), self.g, self.boundary_k)[None, :]
+        if self.has_offset:
+            A = A + beta[:, -1][:, None]
+        if not jacobian:
+            return A, None
+        n, W = A.shape
+        cols = [dA[:, :, None] * self.M[None]]                       # ∂/∂c_k = pathlength · M_k
+        cols.append((dS * self._power2d(b))[..., None])              # ∂/∂a, as μs′ = a (λ/λ0)^−b
+        if self.has_offset:
+            cols.append(np.ones((n, W, 1)))
+        lnr = np.log(self.wavelengths / self.lambda0)
+        cols.append((-dS * mu_s * lnr[None, :])[..., None])          # ∂/∂b
+        J = np.concatenate(cols, axis=-1)
+        J[:, :, ~self.free_mask()] = 0.0
+        return A, J
+
+    def dp1_start(self, n: int) -> np.ndarray:
+        """Starting parameters (n, P+1): the reference tissue (baseline concentrations, a0, b0), offset 0."""
+        x = np.zeros((n, len(self.linear_names()) + 1))
+        if self.absolute:
+            x[:, : self.K] = np.asarray(self.baselines, float)[None, :]
+        x[:, self.K] = self.a0
+        x[:, -1] = self.b0
+        return x
+
     def jacobian(self, beta: np.ndarray, PL: np.ndarray, b=None) -> np.ndarray:
         """Jacobian of the model w.r.t. all fitted parameters (linear ones, then b in free mode)."""
+        if self.is_dp1:
+            return self.dp1_evaluate(beta, b)[1]
         X = self.design(PL, b)
         if self.mode != "free_scattering":
             return X
@@ -152,18 +274,21 @@ def _pl_rows(PL: np.ndarray, sl: slice) -> np.ndarray:
 
 def fit(problem: Problem, y: np.ndarray, PL: np.ndarray, method: str = "fast", b_step: float = 0.05,
         chunk_size: int = 20000, progress: Progress = None, refine_iterations: int = 22,
-        uncertainties: bool = True, executor=None) -> Dict[str, np.ndarray]:
+        uncertainties: bool = True, executor=None, max_iterations: int = 100) -> Dict[str, np.ndarray]:
     """Fit every row of y (N × W). Returns parameter arrays (N,), residual RMS, flags and standard errors.
 
     Pixels are fitted in independent blocks. With an `executor` (a process pool, see
     spectrafit.parallel) the blocks run on several processor cores at once; the results
-    are identical to running them one after the other.
+    are identical to running them one after the other. The δ-P1 model ignores PL (it
+    computes each pixel's pathlength itself); `max_iterations` applies to it only.
     """
     y = np.asarray(y)
     N, W = y.shape
     lin_names = problem.linear_names()
     P = len(lin_names)
-    nb = 1 if problem.mode == "free_scattering" else 0
+    nb = 1 if problem.fits_b else 0
+    if problem.is_dp1:
+        chunk_size = min(chunk_size, DP1_BLOCK)
     beta = np.full((N, P), np.nan)
     bvals = np.full(N, np.nan) if nb else None
     converged = np.zeros(N, bool)
@@ -190,7 +315,7 @@ def fit(problem: Problem, y: np.ndarray, PL: np.ndarray, method: str = "fast", b
         if bvals is not None:
             bvals[idx] = res["b"]
 
-    args = (method, b_step, refine_iterations, uncertainties)
+    args = (method, b_step, refine_iterations, uncertainties, max_iterations)
     if executor is not None and len(jobs) > 1:
         futures = {executor.submit(fit_block, problem, y[idx].astype(float),
                                    PL[idx] if PL.ndim == 2 else PL, *args): idx for idx in jobs}
@@ -229,11 +354,17 @@ def fit(problem: Problem, y: np.ndarray, PL: np.ndarray, method: str = "fast", b
 
 
 def fit_block(problem: Problem, yk: np.ndarray, PLk: np.ndarray, method: str, b_step: float,
-              refine_iterations: int, uncertainties: bool, progress: Progress = None) -> Dict[str, np.ndarray]:
+              refine_iterations: int, uncertainties: bool, max_iterations: int = 100,
+              progress: Progress = None) -> Dict[str, np.ndarray]:
     """Fit one block of pixels (all rows finite). Runs in this process or in a worker process."""
     lo, hi = problem.bounds()
     W = yk.shape[1]
-    if method == "exact":
+    if problem.is_dp1:
+        if method == "exact":
+            res = _fit_dp1_exact(problem, yk, lo, hi, progress)
+        else:
+            res = _fit_dp1_fast(problem, yk, lo, hi, max_iterations, progress)
+    elif method == "exact":
         res = _fit_exact(problem, yk, PLk, lo, hi, progress)
     elif problem.mode == "free_scattering":
         res = _fit_free_fast(problem, yk, PLk, lo, hi, b_step, refine_iterations, progress)
@@ -255,10 +386,13 @@ def fit_block(problem: Problem, yk: np.ndarray, PLk: np.ndarray, method: str, b_
 
 
 def _standard_errors(problem: Problem, beta, PL, b, rss) -> np.ndarray:
+    """Standard errors from the Jacobian at the solution, σ² (JᵀJ)⁻¹ with σ² = RSS/(W − fitted parameters).
+    Parameters that are held fixed (δ-P1 model) have zero Jacobian columns and get NaN."""
     J = problem.jacobian(beta, PL, b)
     n, W = beta.shape[0], problem.wavelengths.size
     Pp = J.shape[-1]
-    dof = max(W - Pp, 1)
+    free = problem.free_mask()
+    dof = max(W - int(free.sum()), 1)
     sigma2 = rss / dof
     JtJ = J.T @ J if J.ndim == 2 else np.matmul(J.transpose(0, 2, 1), J)
     if JtJ.ndim == 2:
@@ -267,7 +401,9 @@ def _standard_errors(problem: Problem, beta, PL, b, rss) -> np.ndarray:
     else:
         cov = np.linalg.pinv(JtJ)
         d = np.diagonal(cov, axis1=1, axis2=2)
-    return np.sqrt(np.clip(d * sigma2[:, None], 0, None))
+    se = np.sqrt(np.clip(d * sigma2[:, None], 0, None))
+    se[:, ~free] = np.nan
+    return se
 
 
 def _cost(problem: Problem, beta, y, PL, b) -> np.ndarray:
@@ -422,3 +558,142 @@ def _fit_exact(problem: Problem, y, PL, lo, hi, progress):
     hi_f = np.where(np.isfinite(hi), hi, 0.0)
     ab = (np.isfinite(lo) & (np.abs(beta - lo_f) < 1e-7)) | (np.isfinite(hi) & (np.abs(beta - hi_f) < 1e-7))
     return {"beta": beta, "converged": conv, "at_bound": ab, "b": bvals}
+
+
+# ---------------------------------------------------------------- δ-P1 reflectance model
+def _dp1_bounds_all(problem: Problem, lo, hi):
+    """Bounds of all parameters (linear-slot ones, then b)."""
+    return np.append(lo, 0.0), np.append(hi, problem.b_max)
+
+
+def _dp1_initial(problem: Problem, y: np.ndarray) -> np.ndarray:
+    """Starting point: the reference tissue; without a reference the offset starts at the mean misfit."""
+    x = problem.dp1_start(y.shape[0])
+    if problem.has_offset:
+        P = x.shape[1] - 1
+        f0 = problem.dp1_evaluate(x[:, :P], x[:, P], jacobian=False)[0]
+        x[:, P - 1] = np.mean(y - f0, axis=1)
+    return x
+
+
+def _dp1_at_bound(x, lo_all, hi_all, free):
+    tol_lo = 1e-9 * (1.0 + np.abs(np.where(np.isfinite(lo_all), lo_all, 0.0)))
+    tol_hi = 1e-9 * (1.0 + np.abs(np.where(np.isfinite(hi_all), hi_all, 0.0)))
+    at = (np.isfinite(lo_all) & (x <= lo_all + tol_lo)) | (np.isfinite(hi_all) & (x >= hi_all - tol_hi))
+    return at & free[None, :]
+
+
+def _fit_dp1_fast(problem: Problem, y, lo, hi, max_iterations: int, progress):
+    """Vectorised bounded Levenberg–Marquardt for the δ-P1 model, all pixels of a block at once.
+
+    Each iteration solves (Ĵᵀ Ĵ + λ I) δ̂ = Ĵᵀ r with unit-norm Jacobian columns, for the free parameters
+    that are not pinned on a bound (a parameter on a bound is pinned while the gradient pushes it
+    outwards, and released as soon as it points inwards). Steps are clipped to the bounds and accepted
+    only if they lower the cost; λ then shrinks, otherwise it grows. A pixel stops when the projected
+    gradient vanishes (every free column's cosine with the residual ≤ DP1_GTOL), when a nearly undamped
+    accepted step lowers the cost by less than DP1_FTOL, or when no step lowers it any more (λ > 1e15). Pixels still
+    running after `max_iterations` are reported as not converged.
+    """
+    n, W = y.shape
+    P = len(lo)
+    lo_all, hi_all = _dp1_bounds_all(problem, lo, hi)
+    free = problem.free_mask()
+    x = np.clip(_dp1_initial(problem, y), lo_all, hi_all)
+    f, J = problem.dp1_evaluate(x[:, :P], x[:, P])
+    r = y - f
+    cost = np.sum(r * r, axis=1)
+    lam = np.full(n, 1e-3)
+    active = np.isfinite(cost)
+    converged = np.zeros(n, bool)
+    eye = np.eye(P + 1)
+    for it in range(max_iterations):
+        idx = np.flatnonzero(active)
+        if idx.size == 0:
+            break
+        Ji, ri, xi = J[idx], r[idx], x[idx]
+        JtJ = np.matmul(Ji.transpose(0, 2, 1), Ji)
+        g = np.einsum("nwp,nw->np", Ji, ri)               # −½ gradient of the cost
+        d = np.sqrt(np.diagonal(JtJ, axis1=1, axis2=2))
+        d = np.where(d > 0, d, 1.0)
+        lo_hit = np.isfinite(lo_all) & (xi <= lo_all + 1e-12 * (1.0 + np.abs(np.where(np.isfinite(lo_all), lo_all, 0))))
+        hi_hit = np.isfinite(hi_all) & (xi >= hi_all - 1e-12 * (1.0 + np.abs(np.where(np.isfinite(hi_all), hi_all, 0))))
+        pinned = ~free[None, :] | (lo_hit & (g <= 0)) | (hi_hit & (g >= 0))
+        # converged: the projected gradient vanishes (cosines of free columns with the residual)
+        rnorm = np.sqrt(cost[idx])
+        cosine = np.where(pinned, 0.0, np.abs(g) / d) / np.where(rnorm > 0, rnorm, 1.0)[:, None]
+        done = (cost[idx] == 0) | (cosine.max(axis=1) <= DP1_GTOL)
+        converged[idx[done]] = True
+        active[idx[done]] = False
+        keep = ~done
+        if not keep.any():
+            continue
+        idx, JtJ, g, d, pinned, xi = idx[keep], JtJ[keep], g[keep], d[keep], pinned[keep], xi[keep]
+        A = JtJ / (d[:, :, None] * d[:, None, :])
+        A = np.where(pinned[:, :, None] | pinned[:, None, :], 0.0, A) + (pinned[:, :, None] * eye[None])
+        A = A + lam[idx][:, None, None] * eye[None]
+        rhs = np.where(pinned, 0.0, g / d)
+        try:
+            step = np.linalg.solve(A, rhs[..., None])[..., 0] / d
+        except np.linalg.LinAlgError:
+            step = np.einsum("npq,nq->np", np.linalg.pinv(A), rhs) / d
+        step = np.where(pinned, 0.0, step)
+        xn = np.clip(xi + step, lo_all, hi_all)
+        xn[:, ~free] = xi[:, ~free]
+        fn, Jn = problem.dp1_evaluate(xn[:, :P], xn[:, P])
+        rn = y[idx] - fn
+        cn = np.sum(rn * rn, axis=1)
+        better = np.isfinite(cn) & (cn < cost[idx])
+        # a tiny decrease only means convergence for a nearly undamped (Gauss–Newton) step
+        small = better & ((cost[idx] - cn) <= DP1_FTOL * cost[idx]) & (lam[idx] <= 1e-2)
+        acc = idx[better]
+        x[acc], J[acc], r[acc], cost[acc] = xn[better], Jn[better], rn[better], cn[better]
+        lam[acc] = np.maximum(lam[acc] / 3.0, 1e-12)
+        rej = idx[~better]
+        lam[rej] *= 4.0
+        stuck = rej[lam[rej] > 1e15]          # no step lowers the cost: a minimum to machine precision
+        for rows in (idx[small], stuck):
+            converged[rows] = True
+            active[rows] = False
+        if progress:
+            progress((it + 1) / max_iterations, f"δ-P1 fit: iteration {it + 1}, {int(active.sum())} pixels left")
+    at_bound = _dp1_at_bound(x, lo_all, hi_all, free)
+    return {"beta": x[:, :P], "converged": converged, "at_bound": at_bound[:, :P], "b": x[:, P]}
+
+
+def _fit_dp1_exact(problem: Problem, y, lo, hi, progress):
+    """δ-P1 model pixel by pixel with scipy.optimize.least_squares (trust region reflective, analytic Jacobian).
+    Slow; for checking the fast solver on small regions."""
+    from scipy.optimize import least_squares
+
+    n = y.shape[0]
+    P = len(lo)
+    lo_all, hi_all = _dp1_bounds_all(problem, lo, hi)
+    free = problem.free_mask()
+    fi = np.flatnonzero(free)
+    x0_all = np.clip(_dp1_initial(problem, y), lo_all, hi_all)
+    x = x0_all.copy()
+    conv = np.zeros(n, bool)
+    for i in range(n):
+        base = x0_all[i].copy()
+
+        def full(z, base=base):
+            v = base.copy()
+            v[fi] = z
+            return v
+
+        def resid(z, i=i, full=full):
+            v = full(z)
+            return problem.dp1_evaluate(v[None, :P], v[P:P + 1], jacobian=False)[0][0] - y[i]
+
+        def jac(z, full=full):
+            v = full(z)
+            return problem.dp1_evaluate(v[None, :P], v[P:P + 1])[1][0][:, fi]
+
+        r = least_squares(resid, base[fi], jac=jac, bounds=(lo_all[fi], hi_all[fi]), method="trf",
+                          x_scale="jac", ftol=1e-12, xtol=1e-12, gtol=1e-12, max_nfev=2000)
+        x[i] = full(r.x)
+        conv[i] = r.success
+        if progress and i % 50 == 0:
+            progress(i / n, f"Exact δ-P1 fit, pixel {i + 1}/{n}")
+    at_bound = _dp1_at_bound(x, lo_all, hi_all, free)
+    return {"beta": x[:, :P], "converged": conv, "at_bound": at_bound[:, :P], "b": x[:, P]}

@@ -16,11 +16,12 @@ import numpy as np
 from . import __version__
 from .chromophores import (ChromophoreLibrary, absorption_matrix, collinearity_report, common_range,
                            read_chromophore_file)
-from .config import Config
+from . import dp1
+from .config import DELTA_P1_MODEL, Config
 from .io import HyperspectralData, load_data
-from .model import Problem, fit
+from .model import DP1_A_MIN, Problem, fit
 from .parallel import resolve_cores, start_pool
-from .pathlength import global_pathlength, mu_s_reduced, pixelwise_pathlength
+from .pathlength import global_pathlength, tissue_mu_a
 from .preprocess import Reference, attenuation, build_mask, build_reference, select_wavelengths
 
 log = logging.getLogger(__name__)
@@ -43,7 +44,8 @@ class Results:
     chromophores: List[str]
     M: np.ndarray
     pathlength: np.ndarray
-    """(W_fit,) shared or (T, H, W, W_fit) per pixel."""
+    """(W_fit,) shared by all pixels, or (T, H, W, W_fit) per pixel for the δ-P1 reflectance model
+    (NaN where a pixel was not fitted)."""
     problem: Problem
     reference: Reference
     a0: float = 0.0
@@ -68,12 +70,16 @@ class Results:
         if not np.all(np.isfinite(beta)):
             return {"wavelengths": self.wavelengths, "measured": y, "fitted": None, "components": {}}
         PL = self.pathlength if self.pathlength.ndim == 1 else self.pathlength[frame, row, col]
-        b = self.maps["b"][frame, row, col] if "b" in self.maps and self.problem.mode == "free_scattering" else None
+        b = self.maps["b"][frame, row, col] if "b" in self.maps and self.problem.fits_b else None
         fitted = self.problem.predict(beta[None], PL, b)[0]
+        p = self.problem
+        if p.is_dp1:
+            return {"wavelengths": self.wavelengths, "measured": y, "fitted": fitted,
+                    "components": _dp1_components(p, beta, b, fitted, self.chromophores),
+                    "residual_rms": float(self.maps["residual_rms"][frame, row, col])}
         comps = {}
         for k, n in enumerate(self.chromophores):
             comps[n] = PL * self.M[:, k] * beta[k]
-        p = self.problem
         if p.has_scatter:
             bb = p.fixed_b if p.mode == "fixed_b" else b
             term = p.scattering_scale * PL * beta[p.K] * p.power(bb)
@@ -102,6 +108,8 @@ class Results:
             "fit_wavelengths_nm": self.wavelengths.tolist(),
             "reference": self.reference.description,
             "reference_scattering_a0_b0": [self.a0, self.b0],
+            "pathlength": ("per pixel, from the δ-P1 reflectance model (pathlength_used.csv: mean over pixels)"
+                           if self.problem.is_dp1 else self.config.pathlength.mode),
             "collinearity": self.collinearity,
             "notes": self.notes,
             "maps": {safe[k]: self.labels.get(k, k) for k in self.maps},
@@ -114,7 +122,7 @@ class Results:
             self.pathlength.reshape(-1, self.pathlength.shape[-1]), axis=0)
         p = folder / "pathlength_used.csv"
         np.savetxt(p, np.column_stack([self.wavelengths, pl]), delimiter=",",
-                   header="wavelength_nm,pathlength_cm" + ("" if self.pathlength.ndim == 1 else " (mean over pixels)"),
+                   header="wavelength_nm,pathlength_cm" + ("" if self.pathlength.ndim == 1 else " (mean over fitted pixels)"),
                    comments="")
         written.append(p)
         written.append(self._summary_csv(folder / "summary.csv"))
@@ -200,7 +208,7 @@ def run(cfg: Config, data: Optional[HyperspectralData] = None, progress: Progres
     # Several cores only pay off for the non-linear fits: starting the workers takes a second or two,
     # while the linear models finish in about a second on one core.
     n_cores = resolve_cores(cfg.solver.cores)
-    heavy = cfg.model.mode == "free_scattering" or cfg.solver.method == "exact"
+    heavy = cfg.model.mode in ("free_scattering", DELTA_P1_MODEL) or cfg.solver.method == "exact"
     n_pixels = int(np.prod(data.cube.shape[:3]))
     pool, pool_note = None, None
     if heavy and n_cores > 1 and n_pixels >= 4000:
@@ -269,19 +277,27 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
     problem = Problem(wavelengths=wl, M=M, names=names, mode=m.mode, absolute=absolute,
                       offset=m.absolute_offset, scattering_scale=m.scattering_scale, lambda0=m.lambda0,
                       a_max=m.a_max, b_max=m.b_max, fixed_b=m.fixed_b)
-    n_params = len(problem.linear_names()) + (m.mode == "free_scattering")
+    dp1_model = m.mode == DELTA_P1_MODEL
+    if dp1_model:
+        notes += _setup_delta_p1(problem, cfg, names, baselines)
+    free = problem.free_mask()
+    n_params = int(free.sum())
     if wl.size <= n_params:
         raise ValueError(f"Only {wl.size} wavelengths for {n_params} fitted parameters. "
                          "Use more wavelengths or fewer fitted parameters.")
-    beta = np.ones((1, len(problem.linear_names())))
-    J = problem.jacobian(beta, np.ones_like(wl), 1.0 if m.mode == "free_scattering" else None)
-    J = J[0] if J.ndim == 3 else J
+    if dp1_model:  # sensitivities at the starting point (the reference tissue)
+        x0 = problem.dp1_start(1)
+        J = problem.jacobian(x0[:, :-1], None, x0[:, -1])[0][:, free]
+    else:
+        beta = np.ones((1, len(problem.linear_names())))
+        J = problem.jacobian(beta, np.ones_like(wl), 1.0 if m.mode == "free_scattering" else None)
+        J = J[0] if J.ndim == 3 else J
     J = J / np.maximum(np.linalg.norm(J, axis=0), 1e-30)
     if np.linalg.matrix_rank(J) < n_params:
         raise ValueError("The selected spectra and model are rank deficient in this wavelength range. "
                          "Use a wider range or fewer fitted parameters.")
-    PL = global_pathlength(cfg.pathlength, wl, M, baselines)
-    pixelwise = cfg.pathlength.mode.endswith("_pixelwise")
+    # the δ-P1 model computes every pixel's pathlength itself; PL is not used by it
+    PL = np.ones_like(wl) if dp1_model else global_pathlength(cfg.pathlength, wl, M, baselines)
     grid_info = None
     s = cfg.solver
 
@@ -295,23 +311,13 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
                 problem, y_img, mask, PL, rs, s, lambda f, msg: report(0.17 + 0.23 * f, msg), pool)
             notes.append(f"Reference scattering from grid search: a0 = {problem.a0:.4g}, b0 = {problem.b0:.4g}.")
 
-    # ---- fit (pass 1)
-    span = (0.40, 0.65) if pixelwise else (0.40, 0.95)
+    # ---- fit
     res = fit(problem, y, PL, method=s.method, b_step=s.b_step, chunk_size=s.chunk_size, executor=pool,
-              progress=lambda f, msg: report(span[0] + (span[1] - span[0]) * f,
-                                             msg if not pixelwise else f"{msg} (pass 1 of 2)"))
-
-    # ---- pass 2 with per-pixel pathlength
-    if pixelwise:
-        mu_a, mu_s = _pixel_optics(problem, res, baselines, cfg)
-        ok = np.all(np.isfinite(mu_a), axis=1) & np.all(np.isfinite(mu_s), axis=1)
-        PLp = np.ones((y.shape[0], Wf))
-        if ok.any():
-            PLp[ok] = pixelwise_pathlength(cfg.pathlength, wl, M, mu_a[ok], mu_s[ok])
-        res = fit(problem, y, PLp, method=s.method, b_step=s.b_step, chunk_size=s.chunk_size, executor=pool,
-                  progress=lambda f, msg: report(0.65 + 0.30 * f, f"{msg} (pass 2 of 2, per-pixel pathlength)"))
-        PL_out = PLp.reshape(T, H, W, Wf).astype(np.float32)
-        notes.append("Per-pixel pathlength from a first fit with unit pathlength (two passes).")
+              max_iterations=s.max_iterations, progress=lambda f, msg: report(0.40 + 0.55 * f, msg))
+    if dp1_model:
+        report(0.96, "Computing the pathlength of every pixel")
+        PL_out = _dp1_pathlengths(problem, res, (T, H, W), s.chunk_size)
+        notes += _dp1_scale_warning(problem, res)
     else:
         PL_out = PL
 
@@ -319,7 +325,7 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
     notes.append(reference.description)
     notes.append(_typical_errors(res, chroms))
     for n, base in zip(names, baselines):  # is each chromophore actually determined by the data?
-        se = np.nanmedian(res[f"se_{n}"])
+        se = _finite_median(res[f"se_{n}"])
         if not np.isfinite(se) or se <= 0:
             continue
         if base > 0 and se > 0.1 * base:
@@ -385,6 +391,13 @@ def _grid_search_reference(problem: Problem, y_img, mask, PL, rs, solver, report
     return float(a_grid[i]), float(b_grid[j]), {"a": a_grid, "b": b_grid, "mean_cost": err}
 
 
+def _finite_median(x) -> float:
+    """Median of the finite values; NaN (without a warning) when there are none, e.g. for held parameters."""
+    x = np.asarray(x)
+    x = x[np.isfinite(x)]
+    return float(np.median(x)) if x.size else float("nan")
+
+
 def _typical_errors(res, chroms) -> str:
     """One line: the median standard error of every fitted quantity.
 
@@ -394,7 +407,7 @@ def _typical_errors(res, chroms) -> str:
     units = {c.name: ("mM" if c.concentration_unit == "mM" else "") for c in chroms}
     parts = []
     for n in res["_param_names"]:
-        se = np.nanmedian(res[f"se_{n}"])
+        se = _finite_median(res[f"se_{n}"])
         if np.isfinite(se):
             u = units.get(n, "")
             parts.append(f"{n} ± {se:.2g}{' ' + u if u else ''}")
@@ -402,24 +415,95 @@ def _typical_errors(res, chroms) -> str:
             "are in the saved results (se_…); their maps look like the fit residual map, scaled.")
 
 
-def _pixel_optics(problem: Problem, res, baselines, cfg: Config):
-    """Per-pixel μa and μs' from a first-pass fit, for the per-pixel pathlength models."""
-    wl = problem.wavelengths
-    C = np.column_stack([res[n] for n in problem.names])
-    c_abs = C if problem.absolute else baselines[None, :] + C
-    c_abs = np.clip(c_abs, 1e-9, None)
-    mu_a = np.clip(c_abs @ problem.M.T, 1e-9, None)
-    t = cfg.pathlength.tissue
-    if problem.mode == "free_scattering":
-        a, b = res["a"], res["b"]
-    elif problem.mode == "fixed_b":
-        a = res["a"] if problem.absolute else t.a + res["delta_a"]
-        b = np.full_like(a, problem.fixed_b)
-    else:
-        a = np.full(C.shape[0], t.a)
-        b = np.full(C.shape[0], t.b)
-    mu_s = np.clip(mu_s_reduced(wl, np.asarray(a), np.asarray(b), problem.lambda0), 1e-9, None)
-    return mu_a, mu_s
+def _setup_delta_p1(problem: Problem, cfg: Config, names, baselines) -> List[str]:
+    """Reference tissue, anchor and tissue constants of the δ-P1 reflectance model; returns notes for the run."""
+    m, t = cfg.model, cfg.pathlength.tissue
+    if np.any(baselines < 0):
+        bad = ", ".join(n for n, v in zip(names, baselines) if v < 0)
+        raise ValueError(f"The δ-P1 reflectance model needs baseline concentrations ≥ 0 (negative: {bad}).")
+    tissue_mu_a(problem.M, baselines)  # the reference tissue must absorb at every wavelength
+    unknown = [h for h in m.held_chromophores if h not in names]
+    if unknown:
+        raise ValueError(f"Chromophores to hold at their baseline must be among the selected ones "
+                         f"({', '.join(names)}); not selected: {', '.join(unknown)}.")
+    held = np.array([n in m.held_chromophores for n in names], bool)
+    if not m.fix_scattering_amplitude and not np.any(held & (baselines > 0)):
+        raise ValueError("The δ-P1 reflectance model needs an anchor for the absolute scale: hold the scattering "
+                         "amplitude a fixed, or hold a chromophore with a baseline above 0 (e.g. water, with a fit "
+                         "range reaching ~970 nm).")
+    problem.g, problem.boundary_k = float(t.g), float(dp1.carp_boundary_factor(t.n))
+    problem.baselines = np.asarray(baselines, float)
+    problem.a0 = float(t.a * (m.lambda0 / 500.0) ** (-t.b))  # tissue μs′ = a (λ/500)^−b, re-expressed at λ0
+    problem.b0 = float(t.b)
+    problem.fix_a = bool(m.fix_scattering_amplitude)
+    problem.held = held
+    if not (DP1_A_MIN <= problem.a0 <= m.a_max):
+        raise ValueError(f"The tissue μs′ at λ0 = {m.lambda0:g} nm is {problem.a0:.4g} cm⁻¹, outside the range of the "
+                         f"scattering amplitude a ({DP1_A_MIN:g} to a max = {m.a_max:g}). Raise 'a max' (Advanced).")
+    if not (0.0 <= t.b <= m.b_max):
+        raise ValueError(f"The tissue scattering power b = {t.b:g} is outside 0 to b max = {m.b_max:g}.")
+    notes = ["δ-P1 reflectance model (Carp et al. 2004): every pixel's pathlength follows from its own fitted "
+             "μa and μs′. pathlength_used.csv holds the mean over the fitted pixels."]
+    anchor = []
+    if problem.fix_a:
+        anchor.append(f"scattering amplitude held at a = {problem.a0:.4g} cm⁻¹ (μs′ at {m.lambda0:g} nm)")
+    if held.any():
+        anchor.append("held at baseline: " + ", ".join(f"{n} = {v:g}" for n, v, h in zip(names, baselines, held) if h))
+    notes.append("Absolute scale anchored by: " + "; ".join(anchor) + ". Concentrations and pathlengths scale "
+                 "with this assumption; StO₂ and other ratios do not.")
+    if not problem.absolute:
+        notes.append(f"The reference is taken as baseline tissue: the baseline concentrations and μs′ = "
+                     f"{t.a:g}·(λ/500 nm)^−{t.b:g} cm⁻¹ (g = {t.g:g}, n = {t.n:g}).")
+    if cfg.pathlength.mode != "constant":
+        notes.append("The pathlength setting is not used: the δ-P1 model gives each pixel its own pathlength.")
+    return notes
+
+
+def _dp1_pathlengths(problem: Problem, res, shape, chunk: int) -> np.ndarray:
+    """Each fitted pixel's pathlength ∂A/∂μa (cm) at its fitted μa, μs′: (T, H, W, W_fit), NaN where not fitted."""
+    beta = np.column_stack([res[n] for n in problem.linear_names()])
+    b = res["b"]
+    ok = np.all(np.isfinite(beta), axis=1) & np.isfinite(b)
+    out = np.full((beta.shape[0], problem.wavelengths.size), np.nan, np.float32)
+    rows = np.flatnonzero(ok)
+    for s in range(0, rows.size, max(1, int(chunk))):
+        r = rows[s:s + chunk]
+        mu_a, mu_s = problem.pixel_optics(beta[r], b[r])
+        out[r] = dp1.pathlength(mu_a, mu_s, problem.g, problem.boundary_k)
+    return out.reshape(*shape, problem.wavelengths.size)
+
+
+def _dp1_scale_warning(problem: Problem, res) -> List[str]:
+    """With a free scattering amplitude the absolute scale rests on the held chromophores; say when it is weak."""
+    if problem.fix_a:
+        return []
+    se_a, a = _finite_median(res["se_a"]), _finite_median(res["a"])
+    if np.isfinite(se_a) and np.isfinite(a) and a > 0 and se_a > 0.1 * a:
+        return [f"Warning: the absolute scale is poorly determined: the median standard error of a is "
+                f"{100 * se_a / a:.0f}% of a. Concentrations and pathlengths share this uncertainty (ratios such as "
+                "StO₂ do not). Hold a fixed, or extend the fit range into the water band near 970 nm with water held."]
+    return []
+
+
+def _dp1_components(p: Problem, beta, b, fitted, chromophores) -> Dict[str, np.ndarray]:
+    """Attenuation caused by each quantity alone in the non-linear δ-P1 model: the fitted curve minus the curve
+    with that chromophore at its reference value (Δc = 0) or absent (no reference), or, with a reference, with
+    the scattering of the reference tissue. They do not add up to the fit."""
+    comps: Dict[str, np.ndarray] = {}
+    held = p.held if p.held is not None else np.zeros(p.K, bool)
+    for k, n in enumerate(chromophores):
+        if held[k] and not p.absolute:
+            continue
+        other = np.array(beta, float)
+        other[k] = 0.0
+        comps[n + (" (held)" if held[k] else "")] = fitted - p.predict(other[None], None, b)[0]
+    if not p.absolute:
+        other = np.array(beta, float)
+        other[p.K] = p.a0
+        comps["scattering"] = fitted - p.predict(other[None], None, p.b0)[0]
+    if p.has_offset:
+        comps["offset"] = np.full_like(fitted, beta[-1])
+    return comps
 
 
 def _make_maps(problem: Problem, res, names, chroms, baselines, shape, mask, cfg: Config):
@@ -446,6 +530,14 @@ def _make_maps(problem: Problem, res, names, chroms, baselines, shape, mask, cfg
         if not problem.absolute:
             put("delta_a", res["a"] - problem.a0, f"Δa = a − a0 (a0 = {problem.a0:.3g})")
             put("delta_b", res["b"] - problem.b0, f"Δb = b − b0 (b0 = {problem.b0:.3g})")
+    elif problem.is_dp1:
+        lam0 = problem.lambda0
+        put("a", res["a"], f"μs′ at {lam0:g} nm, a [cm⁻¹]" + (" (held fixed)" if problem.fix_a else ""))
+        put("b", res["b"], f"Scattering power b (μs′ = a·(λ/{lam0:g} nm)^−b)")
+        if not problem.absolute:
+            if not problem.fix_a:
+                put("delta_a", res["a"] - problem.a0, f"Δa = a − a0 (reference tissue a0 = {problem.a0:.3g} cm⁻¹)")
+            put("delta_b", res["b"] - problem.b0, f"Δb = b − b0 (reference tissue b0 = {problem.b0:.3g})")
     if problem.has_offset:
         put("offset", res["offset"], "Offset G")
 
