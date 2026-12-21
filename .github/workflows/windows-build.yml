@@ -1,0 +1,135 @@
+# Builds the Windows application (portable ZIP and per-user installer) on a GitHub-hosted Windows
+# machine, runs the checks of spectrafit/packaging/windows/README.md, and can attach the files to a
+# GitHub release. Start it by hand: Actions → "Windows build" → Run workflow.
+#
+# Differences from a build on a lab computer:
+# - The private real-data baseline is replaced by the simulated example (prepare_ci_baseline.py);
+#   the check is the same: the built program must reproduce the source results.
+# - The VM has no graphics card, so Mesa (software OpenGL) is installed system-wide for the GUI checks.
+#   It is not part of the application.
+name: Windows build
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release to attach the files to, e.g. v0.2.0 (a draft is fine). Empty: only keep them as a download of this run."
+        required: false
+        default: ""
+
+permissions:
+  contents: write  # only used to attach the files to the release
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: spectrafit
+    env:
+      SPECTRAFIT_VALIDATION_DIR: ${{ github.workspace }}\spectrafit\validation\windows-ci
+      UV_PYTHON_INSTALL_DIR: C:\sf-python
+      PYTHON_VERSION: "3.12.16"
+      INNO_SETUP_URL: https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe
+      INNO_SETUP_SHA256: a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that the release tag matches the version
+        if: inputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $version = (Select-String -Path pyproject.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($env:RELEASE_TAG -ne "v$version") { throw "Release tag '$env:RELEASE_TAG' does not match the package version $version (expected v$version)." }
+
+      - name: Install CPython ${{ env.PYTHON_VERSION }} and the pinned build environment
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install --disable-pip-version-check --quiet uv==0.14.0
+          python -m uv python install --managed-python $env:PYTHON_VERSION
+          $python = python -m uv python find --managed-python $env:PYTHON_VERSION
+          & $python -m venv .venv-build
+          .\.venv-build\Scripts\python.exe -m pip install --disable-pip-version-check -r packaging\windows\requirements-environment.txt -r packaging\windows\requirements-build.txt
+          .\.venv-build\Scripts\python.exe -m pip install --disable-pip-version-check --no-deps --editable .
+          .\.venv-build\Scripts\python.exe -c "import sys, spectrafit; print(sys.version); print('SpectraFit', spectrafit.__version__)"
+
+      - name: Install Mesa (software OpenGL for the GUI checks)
+        uses: ssciwr/setup-mesa-dist-win@2dfeaebfa514f74c2b8cd8d27108c31486d33e72  # v3.0.0
+
+      - name: Install Inno Setup 6.7.4 (checksum from packaging/windows/README.md)
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP "innosetup-6.7.4.exe"
+          Invoke-WebRequest -Uri $env:INNO_SETUP_URL -OutFile $installer
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:INNO_SETUP_SHA256) { throw "Inno Setup checksum mismatch: $hash" }
+          $process = Start-Process -FilePath $installer -Wait -PassThru `
+            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/DIR=C:\InnoSetup-6.7.4'
+          if ($process.ExitCode -ne 0) { throw "Inno Setup installation failed (exit code $($process.ExitCode))" }
+          if (-not (Test-Path 'C:\InnoSetup-6.7.4\ISCC.exe')) { throw "ISCC.exe was not installed" }
+
+      - name: Source tests
+        run: .\.venv-build\Scripts\python.exe -m pytest -q -p no:cacheprovider tests/test_core.py tests/test_platform.py tests/test_guide.py::test_readme_html_is_up_to_date
+
+      - name: Source tests of the GUI (reported, but do not stop the build)
+        continue-on-error: true
+        run: .\.venv-build\Scripts\python.exe -m pytest -q -p no:cacheprovider tests/test_gui.py tests/test_guide.py
+
+      - name: Build the application (PyInstaller)
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          .\.venv-build\Scripts\python.exe tools\build_guide.py
+          .\.venv-build\Scripts\python.exe packaging\windows\build_windows.py
+
+      - name: Public stand-in for the private real-data baseline
+        run: .\.venv-build\Scripts\python.exe packaging\windows\prepare_ci_baseline.py
+
+      - name: Verify the frozen application (CLI, workers, 1 and 2 cores, GUI)
+        run: .\.venv-build\Scripts\python.exe validation\windows-step3\verify_frozen.py
+
+      - name: Verify that the production GUI starts
+        run: .\.venv-build\Scripts\python.exe validation\windows-step3\verify_desktop_startup.py
+
+      - name: Package the portable ZIP
+        run: .\.venv-build\Scripts\python.exe packaging\windows\package_windows.py
+
+      - name: Build the installer
+        run: .\.venv-build\Scripts\python.exe packaging\windows\build_installer.py --iscc 'C:\InnoSetup-6.7.4\ISCC.exe'
+
+      - name: Verify the installer (install, repair, start, uninstall)
+        run: .\.venv-build\Scripts\python.exe packaging\windows\verify_installer.py
+
+      - name: Keep the Windows files as a download of this run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: SpectraFit-windows
+          path: |
+            spectrafit/artifacts/SpectraFit-*-windows-x64.zip
+            spectrafit/artifacts/SpectraFit-*-windows-x64.zip.sha256
+            spectrafit/artifacts/SpectraFit-*-windows-x64-setup.exe
+            spectrafit/artifacts/SpectraFit-*-windows-x64-setup.exe.sha256
+          if-no-files-found: error
+
+      - name: Keep the build and check records (also when a step failed)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: validation-records
+          path: spectrafit/validation/windows-ci/
+          if-no-files-found: warn
+
+      - name: Attach the files to the release
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $files = @(Get-ChildItem artifacts -File | Where-Object { $_.Name -like 'SpectraFit-*-windows-x64*' } | ForEach-Object FullName)
+          if ($files.Count -ne 4) { throw "Expected 4 Windows files, found $($files.Count): $files" }
+          gh release upload $env:RELEASE_TAG @files --clobber --repo $env:GITHUB_REPOSITORY

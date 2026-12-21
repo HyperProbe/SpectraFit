@@ -57,6 +57,23 @@ PyInstaller's relevant documentation:
 [hooks/metadata](https://pyinstaller.org/en/stable/hooks.html), and
 [Qt/Matplotlib hook configuration](https://pyinstaller.org/en/stable/hooks-config.html).
 
+## Build on GitHub Actions (no Windows computer needed)
+
+The workflow `.github/workflows/windows-build.yml` (repository root) runs every step of this guide on a
+GitHub-hosted Windows machine: it installs CPython 3.12.16 with `uv`, the pinned environment and
+Inno Setup 6.7.4 (checked against the SHA-256 below), runs the source tests, builds, verifies and
+packages the application, builds and verifies the installer, and keeps the four release files and the
+check records as downloads of the run. Start it under *Actions → Windows build → Run workflow*; give a
+release tag such as `v0.2.0` (a draft release is fine, the tag must match the package version) to
+attach the files to that release.
+
+Two things differ from a build on a lab computer. The private real-data baseline is not available, so
+`packaging/windows/prepare_ci_baseline.py` writes the simulated example, settings for it (δ-P1
+reflectance model) and the source results in its place; the frozen checks then compare the built
+program with the source on simulated data. The machine has no graphics card, so Mesa (software
+OpenGL) is installed system-wide for the GUI checks; it is not part of the application. Record both in
+the release notes.
+
 ## Verify and package
 
 The local real-data verifier requires the confirmed settings and saved step-1
