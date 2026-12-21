@@ -51,12 +51,12 @@ If SpectraFit does not start, a message tells you where its log file is. Please 
 
 **Without installing (portable version).** Download `SpectraFit-<version>-windows-x64.zip` instead. Right-click it → *Extract All…* and choose a short folder such as `C:\SpectraFit` (very long folder paths can make the extraction fail). Then double-click `SpectraFit.exe` in that folder. Keep the `_internal` folder next to it.
 
-**For people who program.**
+<details><summary>For people who program</summary>
 
 * The command-line program is `SpectraFit-cli.exe`, in `%LOCALAPPDATA%\Programs\SpectraFit` (or in the portable folder). Use it wherever this guide says `spectrafit`.
 * From source, in a Python 3.12 environment: `pip install "./spectrafit[gui]"` from the repository root. `spectrafit-gui` opens the program without a console window; `spectrafit gui` opens it from a console.
 * Added chromophores are saved in `%LOCALAPPDATA%\SpectraFit\chromophores`; chromophores in the older location `~/.spectrafit/chromophores` are still read, and a file with the same name in the new folder takes precedence. The log is `%LOCALAPPDATA%\SpectraFit\logs\spectrafit.log`. The environment variable `SPECTRAFIT_HOME` moves this folder, on all platforms.
-
+</details>
 ---
 
 ## 2. Using the program
