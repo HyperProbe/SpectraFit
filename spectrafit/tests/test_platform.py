@@ -130,7 +130,7 @@ def test_settings_resolve_backslash_envi_references_from_other_directory(tmp_pat
     monkeypatch.chdir(tmp_path)
     restored = Config.load(folder / "settings.yaml")
     data = load_data(restored.data)
-    np.testing.assert_allclose(data.cube, 0.6)
+    np.testing.assert_allclose(data.cube, 0.5)  # (1000 − 0)/(2000 − 0); no offset is added
 
 
 def test_relative_globs_wavelength_files_and_reference_variable_names(tmp_path, monkeypatch):

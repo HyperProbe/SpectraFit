@@ -460,3 +460,73 @@ def test_error_maps_not_listed_and_pathlength_plot(tmp_path, qtbot):
         assert not w.pl_mode.isHidden() and w.dp1_fix_a.isHidden() and w.pl_box.title() == "Optical pathlength"
     finally:
         viewer.close()
+
+
+def test_band_slider_shows_reflectance_and_wavelength(fitted_maps):
+    """Moving the band slider shows the reflectance at that band; the slider is labelled with the wavelength."""
+    from spectrafit.napari_plugin.widget import REFLECTANCE
+
+    viewer, w = fitted_maps
+    layer = viewer.layers[REFLECTANCE]
+    ax = w._band_axis()
+    wl = layer.metadata["wavelengths"]
+    assert ax == viewer.dims.ndim - 3 and not layer.visible  # hidden until the slider is moved
+    assert viewer.dims.axis_labels[ax].startswith("λ ") and viewer.dims.axis_labels[ax].endswith(" nm")
+    w._focus_map("HbT")
+    viewer.dims.set_current_step(ax, 40)
+    assert layer.visible
+    names = [la.name for la in viewer.layers]
+    assert names.index(REFLECTANCE) > names.index("SpectraFit map: HbT")  # above the maps …
+    for overlay in ("Reference pixel",):
+        if overlay in names:
+            assert names.index(overlay) > names.index(REFLECTANCE)  # … but below the reference marker
+    assert viewer.dims.axis_labels[ax] == "λ " + f"{wl[40]:.1f}".rstrip("0").rstrip(".") + " nm"
+    w._focus_map("HbO2")  # choosing a map brings it back on top
+    names = [la.name for la in viewer.layers]
+    assert names.index("SpectraFit map: HbO2") > names.index(REFLECTANCE)
+
+
+def test_band_slider_time_series_and_grid(tmp_path, qtbot):
+    from spectrafit.napari_plugin.widget import REFLECTANCE, SpectraFitWidget
+    from spectrafit.synthetic import make_cube, write_mat
+
+    sim = make_cube(shape=(8, 8), mode="no_scattering", n_frames=3, seed=5)
+    mat = write_mat(tmp_path / "ts.mat", sim["cube"], sim["wavelengths"])
+    viewer = napari.Viewer(show=False)
+    try:
+        w = SpectraFitWidget(viewer)
+        w.file_edit.setText(str(mat))
+        w.binning.setValue(1)
+        w._loaded(w._do_load(w.gather_config().data))
+        ax = w._band_axis()
+        assert viewer.layers[REFLECTANCE].ndim == 4
+        assert viewer.dims.axis_labels[ax].startswith("λ ") and viewer.dims.axis_labels[ax + 1] == "frame"
+        viewer.dims.set_current_step(ax + 1, 2)  # the time slider does not show the reflectance
+        assert not viewer.layers[REFLECTANCE].visible
+        viewer.grid.enabled = True  # side by side: the band slider does not add a panel
+        viewer.dims.set_current_step(ax, 10)
+        assert not viewer.layers[REFLECTANCE].visible
+        viewer.grid.enabled = False
+        viewer.dims.set_current_step(ax, 20)
+        assert viewer.layers[REFLECTANCE].visible
+    finally:
+        viewer.close()
+
+
+def test_hold_at_baseline_field(tmp_path, qtbot):
+    from spectrafit.config import DELTA_P1_MODEL, PATHLENGTH_LABELS
+    from spectrafit.napari_plugin.widget import SpectraFitWidget, _set_combo_data
+
+    viewer = napari.Viewer(show=False)
+    try:
+        w = SpectraFitWidget(viewer)
+        assert PATHLENGTH_LABELS["gray_matter_table"] == "Gray matter (fixed curve)"
+        assert w.dp1_held.placeholderText() == "names, e.g. water, fat"
+        _set_combo_data(w.mode_combo, DELTA_P1_MODEL)
+        w._update_visibility()
+        assert not w.dp1_held_hint.isHidden()
+        _set_combo_data(w.mode_combo, "fixed_b")
+        w._update_visibility()
+        assert w.dp1_held_hint.isHidden()
+    finally:
+        viewer.close()

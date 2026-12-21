@@ -33,7 +33,7 @@ PATHLENGTH_MODES = (
 )
 PATHLENGTH_LABELS = {
     "constant": "Constant (e.g. 1 = unitary pathlength)",
-    "gray_matter_table": "Gray-matter table (wavelength dependent)",
+    "gray_matter_table": "Gray matter (fixed curve)",
     "table_file": "Table from my own file",
     "delta_p1": "δ-P1 model, tissue baseline",
     "jacques": "Jacques model, tissue baseline",

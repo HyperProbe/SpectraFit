@@ -793,3 +793,19 @@ def test_example_command_writes_tissue_example(tmp_path):
     r, c = truth["reference_pixel"]
     text = (tmp_path / "example_settings.yaml").read_text()
     assert f"pixel: [{r}, {c}]" in text
+
+
+def test_held_chromophore_names_ignore_case(tmp_path):
+    from spectrafit.chromophores import match_names
+
+    assert match_names([" Water", "FAT", "ICG"], ["HbO2", "water", "fat"]) == (["water", "fat"], ["ICG"])
+    sim = make_cube(shape=(6, 6), mode="no_scattering", seed=6, realistic=True)
+    mat = write_mat(tmp_path / "h.mat", sim["cube"], sim["wavelengths"])
+    cfg = _cfg(tmp_path, mat, mode="delta_p1_reflectance")
+    cfg.model.held_chromophores = ["Water", "FAT"]
+    res = run(cfg)
+    assert np.all(np.isnan(res.maps["se_water"])) and np.all(np.isnan(res.maps["se_fat"]))  # held: not fitted
+    assert np.all(res.maps["water"][np.isfinite(res.maps["water"])] == 0)  # Δc = 0 for a held chromophore
+    cfg.model.held_chromophores = ["Waterr"]
+    with pytest.raises(ValueError, match="not selected: Waterr"):
+        run(cfg)

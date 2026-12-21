@@ -20,8 +20,8 @@ from qtpy.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QD
                             QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ..chromophores import (UNIT_DESCRIPTIONS, Chromophore, ChromophoreLibrary, absorption_matrix, builtin_dir,
-                            collinearity_report, common_range, detection_limits, read_chromophore_file, user_dir,
-                            write_chromophore_file)
+                            collinearity_report, common_range, detection_limits, match_names, read_chromophore_file,
+                            user_dir, write_chromophore_file)
 from .. import dp1
 from ..config import (DELTA_P1_MODEL, MODE_LABELS, PATHLENGTH_LABELS, PATHLENGTH_MODES, REFERENCE_LABELS,
                       REFERENCE_TYPES, Config)
@@ -33,6 +33,7 @@ AXES_CHOICES = ["(automatic)", "HWB", "WHB", "BHW", "BWH", "HBW", "WBH", "HWBT",
 MAIN_MAPS = ["HbT", "StO2", "diffCCO", "b", "delta_a", "residual_rms"]
 OVERLAYS = ("Fit region", "Crop", "Reference region", "Inspected pixel", "Reference pixel")
 INSPECTED = "Inspected pixel"
+REFLECTANCE = "SpectraFit: reflectance"
 """Marker layers that must always be drawn above the images (last = topmost)."""
 
 
@@ -328,6 +329,8 @@ class SpectraFitWidget(QWidget):
             ev.connect(self._update_map_label)
         self.viewer.layers.selection.events.active.connect(self._on_layer_selected)
         self.viewer.grid.events.enabled.connect(self._grid_changed)
+        self._band_step = None  # last position of the band slider, to notice when the user moves it
+        self.viewer.dims.events.current_step.connect(self._on_dims_step)
         self.setMinimumWidth(460)
         self._update_visibility()
         self._refresh_chromophore_table(Config().chromophores.names)
@@ -560,8 +563,10 @@ class SpectraFitWidget(QWidget):
         self._add_or_replace_image("SpectraFit: colour preview", rgb, rgb=True)
         # bands first: napari aligns trailing axes, so maps (T, H, W) share the time axis with the cube (B, T, H, W)
         cube = np.moveaxis(data.cube, -1, 0) if T > 1 else np.moveaxis(data.cube[0], -1, 0)
-        lay = self._add_or_replace_image("SpectraFit: reflectance", cube, colormap="gray", visible=False)
+        lay = self._add_or_replace_image(REFLECTANCE, cube, colormap="gray", visible=False)
         lay.metadata["wavelengths"] = data.wavelengths
+        self._band_step = None
+        self._on_dims_step()  # label the band (and time) slider
         self._sync_geometry_layers()
         H, W = data.shape
         lines = [f"Loaded {len(data.files)} file(s); working image {H}×{W} pixels, {T} frame(s), "
@@ -872,7 +877,7 @@ class SpectraFitWidget(QWidget):
         lam0 = self.lambda0.value() if hasattr(self, "lambda0") else 500.0
         held = set()
         if mode == DELTA_P1_MODEL and hasattr(self, "t_a"):
-            held = set(_parse_names(self.dp1_held.text())) & set(names)
+            held = set(match_names(_parse_names(self.dp1_held.text()), names)[0])
             cols = self._dp1_sensitivities(names, chroms, wl, M, lam0, held)
             if cols is None:  # baseline tissue does not absorb everywhere: plain spectra instead
                 cols = [M[:, [k for k, n in enumerate(names) if n not in held]]]
@@ -974,13 +979,18 @@ class SpectraFitWidget(QWidget):
         self.dp1_anchor_label = QLabel("Absolute scale")
         f1.addRow(self.dp1_anchor_label, self.dp1_fix_a)
         self.dp1_held = QLineEdit()
-        self.dp1_held.setPlaceholderText("e.g. water (range up to ~970 nm)")
+        self.dp1_held.setPlaceholderText("names, e.g. water, fat")
         self.dp1_held.setToolTip("Chromophores kept at their baseline concentration instead of fitted, separated by "
                                  "commas. A held chromophore with absorption in the fit range (water near 970 nm) "
                                  "can anchor the absolute scale instead of a.")
         self.dp1_held.editingFinished.connect(self._update_chromophore_plot)
         self.dp1_held_label = QLabel("Hold at baseline")
         f1.addRow(self.dp1_held_label, self.dp1_held)
+        self.dp1_held_hint = _hint("Ticked chromophores (tab 4) fixed at their baseline instead of fitted; their "
+                                   "absorption stays in the model. E.g. water, fat in 530–750 nm, where the data "
+                                   "barely determine them; or water as the scale anchor instead of a, with a fit "
+                                   "range up to ~970 nm (untick the box above).")
+        f1.addRow("", self.dp1_held_hint)
         lay.addLayout(f1)
         self.model_hint = _hint("")
         lay.addWidget(self.model_hint)
@@ -1968,6 +1978,39 @@ class SpectraFitWidget(QWidget):
         self._raise_overlays()
         return layer
 
+    # ------------------------------------------------------------------ band slider
+    def _band_axis(self) -> Optional[int]:
+        """Viewer axis of the bands of the reflectance layer (its first axis; napari aligns trailing axes)."""
+        if REFLECTANCE not in self.viewer.layers:
+            return None
+        ax = self.viewer.dims.ndim - self.viewer.layers[REFLECTANCE].ndim
+        return ax if ax >= 0 else None
+
+    def _on_dims_step(self, event=None):
+        """Moving the band slider shows the reflectance at that band; the slider is labelled with its wavelength."""
+        ax = self._band_axis()
+        if ax is None:
+            self._band_step = None
+            return
+        step = int(self.viewer.dims.current_step[ax])
+        moved = self._band_step is not None and step != self._band_step
+        self._band_step = step
+        if moved and not self.viewer.grid.enabled:
+            layers = self.viewer.layers
+            layer = layers[REFLECTANCE]
+            layer.visible = True
+            if layers.index(layer) != len(layers) - 1:
+                layers.move(layers.index(layer), len(layers))
+            self._raise_overlays()
+        wl = self.viewer.layers[REFLECTANCE].metadata.get("wavelengths")
+        labels = list(self.viewer.dims.axis_labels)
+        if wl is not None and 0 <= step < len(wl):
+            labels[ax] = "λ " + f"{float(wl[step]):.1f}".rstrip("0").rstrip(".") + " nm"
+        if self.viewer.layers[REFLECTANCE].ndim == 4:  # time series: bands, frames, rows, columns
+            labels[ax + 1] = "frame"
+        if tuple(labels) != tuple(self.viewer.dims.axis_labels):
+            self.viewer.dims.axis_labels = labels
+
     def _remove_layers(self, prefix=None, names=None):
         for layer in list(self.viewer.layers):
             if (prefix and (layer.name.startswith(prefix) or
@@ -2028,7 +2071,7 @@ class SpectraFitWidget(QWidget):
         dp1_model = mode == DELTA_P1_MODEL
         self.fixed_b.setVisible(mode == "fixed_b")
         self.fixed_b_label.setVisible(mode == "fixed_b")
-        for wdg in (self.dp1_fix_a, self.dp1_anchor_label, self.dp1_held, self.dp1_held_label):
+        for wdg in (self.dp1_fix_a, self.dp1_anchor_label, self.dp1_held, self.dp1_held_label, self.dp1_held_hint):
             wdg.setVisible(dp1_model)
         self.refscat_box.setVisible(mode == "free_scattering" and t != "none")
         grid = self.refscat_method.currentData() == "grid"
