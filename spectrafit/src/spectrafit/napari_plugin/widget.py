@@ -31,7 +31,8 @@ from ..paths import find_guide
 from ..pathlength import JACQUES_TISSUES, global_pathlength
 
 AXES_CHOICES = ["(automatic)", "HWB", "WHB", "BHW", "BWH", "HBW", "WBH", "HWBT", "WHBT", "BHWT", "THWB", "HWTB"]
-MAIN_MAPS = ["HbT", "StO2", "diffCCO", "b", "delta_a", "residual_rms"]
+MAIN_MAPS = ["HbT", "HbO2", "HHb", "diffCCO", "oxCCO", "redCCO", "b", "delta_a", "residual_rms"]
+"""Maps ticked after a fit; the others are in the list."""
 OVERLAYS = ("Fit region", "Crop", "Reference region", "Inspected pixel", "Reference pixel")
 INSPECTED = "Inspected pixel"
 REFLECTANCE = "SpectraFit: reflectance"
@@ -79,6 +80,20 @@ def simplify_window(viewer) -> None:
     if hasattr(bar, "setHelpText"):  # napari shows the hint again with every new text, so keep it empty instead
         bar.setHelpText("")
         bar.setHelpText = lambda text: None
+
+
+def _two_sided(lo, hi, centre=0.0, fraction=0.05):
+    """Colour limits with room on both sides of the centre: each side reaches at least `fraction` of the other. Without
+    it a map with almost no negative values shows its noise around zero in the strongest negative colour. The longer
+    side is rounded up to a neat number, so that the colour bar has more labels than just the centre."""
+    below, above = max(centre - lo, 0.0), max(hi - centre, 0.0)
+    if max(below, above) > 0:
+        power = 10.0 ** np.floor(np.log10(max(below, above)))
+        neat = next(s * power for s in (1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10)
+                    if s * power >= max(below, above) * (1 - 1e-9))
+        below, above = (neat, above) if below > above else (below, neat)
+    eps = max(abs(lo), abs(hi), abs(centre), 1.0) * 1e-12
+    return centre - max(below, fraction * above, eps), centre + max(above, fraction * below, eps)
 
 
 def _compact_combo(c: QComboBox) -> None:
@@ -1396,7 +1411,7 @@ class SpectraFitWidget(QWidget):
                                         if k not in results.chromophores and not k.startswith("se_")]
         main = [k for k in MAIN_MAPS if not (k in ("b", "delta_a")
                                              and results.problem.mode in ("fixed_b", "free_scattering"))]
-        default = set(main) | ({"HbO2", "HHb"} if "HbT" not in results.maps else set())
+        default = set(main)
         if len(results.chromophores) <= 3:
             default |= set(results.chromophores)
         for k in order:
@@ -1410,7 +1425,7 @@ class SpectraFitWidget(QWidget):
                  if self.map_list.item(i).checkState() == Qt.CheckState.Checked]
         for k in reversed(shown):
             self._show_map(k)
-        first = next((k for k in ("HbT", "StO2") if k in shown), shown[0] if shown else None)
+        first = next((k for k in ("HbT", "HbO2") if k in shown), shown[0] if shown else None)
         if first:
             self._focus_map(first)
         self.notes.setPlainText("\n".join(results.notes))
@@ -1472,7 +1487,8 @@ class SpectraFitWidget(QWidget):
                 layer.name_overlay.visible = grid
                 layer.name_overlay.position = "top_left"
                 layer.name_overlay.color = "white"
-                layer.name_overlay.font_size = 12
+                layer.name_overlay.font_size = 8
+                self._size_colorbar(layer)
         if grid:
             overlay.visible = False
             if self.results is not None:
@@ -1587,8 +1603,7 @@ class SpectraFitWidget(QWidget):
         diverging = (not r.absolute and (key in r.chromophores or key in ("HbT", "diffCCO", "delta_a", "delta_b"))) \
             or key == "offset"
         if diverging:
-            eps = max(abs(lo), abs(hi), 1.0) * 1e-12
-            lo, hi, cmap = min(lo, -eps), max(hi, eps), "PiYG"
+            (lo, hi), cmap = _two_sided(lo, hi), "PiYG"
         elif key == "flag":
             lo, hi, cmap = 0, 2, "inferno"
         else:
@@ -1605,6 +1620,19 @@ class SpectraFitWidget(QWidget):
         layer.events.contrast_limits.connect(lambda event, layer=layer: self._update_scale(layer))
         layer.events.colormap.connect(lambda event, layer=layer: self._colormap_changed(layer))
         self._update_scale(layer)
+        if hasattr(layer, "colorbar"):  # napari 0.6.5 and later
+            bar = layer.colorbar
+            bar.position, bar.color = "bottom_right", "white"
+            bar.box, bar.box_color = True, (0, 0, 0, 0.75)  # readable on light maps too
+            bar.visible = True  # follows the layer: shown only while its map is shown
+            self._size_colorbar(layer)
+
+    def _size_colorbar(self, layer):
+        """Tall enough for several numbers; slimmer in the small panels of the side-by-side view."""
+        if hasattr(layer, "colorbar"):
+            grid = self.viewer.grid.enabled
+            layer.colorbar.size = (12, 130) if grid else (22, 240)
+            layer.colorbar.font_size = 7 if grid else 10
 
     def _sync_scale_controls(self):
         if not hasattr(self, "scale_fields"):
@@ -1618,7 +1646,7 @@ class SpectraFitWidget(QWidget):
         if enabled:
             lo, hi = layer.contrast_limits
             for name, value in (("Min", lo), ("Centre", layer.metadata.get("centre", 0)), ("Max", hi)):
-                self.scale_fields[name].setText(f"{value:.12g}")
+                self.scale_fields[name].setText(f"{value:.4g}")
             self.scale_fields["Centre"].setEnabled(layer.metadata.get("diverging", False))
 
     def _update_scale(self, layer):
@@ -1676,6 +1704,8 @@ class SpectraFitWidget(QWidget):
         if values.size:
             layer.gamma = 1
             lo, hi = np.percentile(values, [1, 99])
+            if layer.metadata.get("diverging"):
+                lo, hi = _two_sided(lo, hi, layer.metadata.get("centre", 0.0))
             layer.contrast_limits = (lo, max(hi, lo + 1e-12))
             self._update_scale(layer)
 

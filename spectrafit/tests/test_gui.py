@@ -311,6 +311,7 @@ def test_map_list_tick_and_untick(tmp_path, qtbot):
         w.show()
         lw = w.map_list
         it = lw.item(0)
+        it.setCheckState(Qt.CheckState.Unchecked)  # it is one of the maps shown after a fit
         key = it.data(Qt.ItemDataRole.UserRole)
         layer = f"SpectraFit map: {key}"
 
@@ -581,3 +582,24 @@ def test_unneeded_napari_controls_stay_hidden(qtbot):
         assert bar.isVisible()  # with the value under the mouse
     finally:
         viewer.close()
+
+
+def test_default_maps_and_colorbars(fitted_maps):
+    viewer, widget = fitted_maps
+    maps = {widget._map_key(la): la for la in viewer.layers if widget._map_key(la) is not None}
+    assert {"HbT", "HbO2", "HHb", "oxCCO", "redCCO", "diffCCO", "residual_rms"} == set(maps)
+    assert "StO2" in widget.results.maps  # still computed, in the list
+    assert all(la.colorbar.visible for la in maps.values())
+    widget._focus_map("StO2")
+    assert widget._map_layer("StO2").colorbar.visible
+    assert [k for k, la in maps.items() if la.visible] == []  # one map, so one colour bar on the image
+
+
+def test_automatic_scale_leaves_room_around_zero():
+    from spectrafit.napari_plugin.widget import _two_sided
+
+    np.testing.assert_allclose(_two_sided(1e-4, 0.3), (-0.015, 0.3))
+    np.testing.assert_allclose(_two_sided(-0.2, -0.1), (-0.2, 0.01))
+    np.testing.assert_allclose(_two_sided(-0.1, 0.28), (-0.1, 0.3))
+    np.testing.assert_allclose(_two_sided(-0.0008, 0.0009), (-0.0008, 0.001))  # labels at 0 and 0.001
+    assert _two_sided(0.0, 0.0)[0] < 0 < _two_sided(0.0, 0.0)[1]
