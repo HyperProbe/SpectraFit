@@ -93,4 +93,3 @@ case ":$PATH:" in
 esac
 
 say "Done. Start SpectraFit with the launcher, or type:  spectrafit"
-echo "Try the example first:  spectrafit example ~/spectrafit_example   then load ~/spectrafit_example/example_settings.yaml in the program."
