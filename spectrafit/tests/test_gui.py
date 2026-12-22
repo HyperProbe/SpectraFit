@@ -526,10 +526,10 @@ def test_hold_at_baseline_field(tmp_path, qtbot):
         assert w.dp1_held.placeholderText() == "names, e.g. water, fat"
         _set_combo_data(w.mode_combo, DELTA_P1_MODEL)
         w._update_visibility()
-        assert not w.dp1_held_hint.isHidden()
+        assert not w.dp1_held.isHidden() and "baseline" in w.dp1_held.toolTip()
         _set_combo_data(w.mode_combo, "fixed_b")
         w._update_visibility()
-        assert w.dp1_held_hint.isHidden()
+        assert w.dp1_held.isHidden()
     finally:
         viewer.close()
 

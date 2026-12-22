@@ -1064,17 +1064,16 @@ class SpectraFitWidget(QWidget):
         f1.addRow(self.dp1_anchor_label, self.dp1_fix_a)
         self.dp1_held = QLineEdit()
         self.dp1_held.setPlaceholderText("names, e.g. water, fat")
-        self.dp1_held.setToolTip("Chromophores kept at their baseline concentration instead of fitted, separated by "
-                                 "commas. A held chromophore with absorption in the fit range (water near 970 nm) "
-                                 "can anchor the absolute scale instead of a.")
+        held_tip = ("<qt>Chromophores to keep at their baseline (tab 4) instead of fitting them, separated by commas. "
+                    "They must be ticked in tab 4; their absorption stays in the model.<br><br>"
+                    "<b>Example:</b> water, fat in 530–750 nm, where the data barely determine them.<br><br>"
+                    "<b>δ-P1 model:</b> water can also fix the absolute scale instead of a. Use a fit range up to about "
+                    "970 nm and untick the box above.</qt>")  # <qt>: Qt only wraps rich text
+        self.dp1_held.setToolTip(held_tip)
         self.dp1_held.editingFinished.connect(self._update_chromophore_plot)
         self.dp1_held_label = QLabel("Hold at baseline")
+        self.dp1_held_label.setToolTip(held_tip)
         f1.addRow(self.dp1_held_label, self.dp1_held)
-        self.dp1_held_hint = _hint("Ticked chromophores (tab 4) fixed at their baseline instead of fitted; their "
-                                   "absorption stays in the model. E.g. water, fat in 530–750 nm, where the data "
-                                   "barely determine them; or water as the scale anchor instead of a, with a fit "
-                                   "range up to ~970 nm (untick the box above).")
-        f1.addRow("", self.dp1_held_hint)
         self.ref_offset = QCheckBox("fit, up to ±")
         self.ref_offset.setToolTip("Brightness of each pixel relative to the reference (uneven light, tissue height or "
                                    "tilt). It shifts ΔA equally at every wavelength; without G it leaks into the "
@@ -2266,7 +2265,7 @@ class SpectraFitWidget(QWidget):
         self.fixed_b_label.setVisible(mode == "fixed_b")
         for wdg in (self.dp1_fix_a, self.dp1_anchor_label):
             wdg.setVisible(dp1_model)
-        for wdg in (self.dp1_held, self.dp1_held_label, self.dp1_held_hint):
+        for wdg in (self.dp1_held, self.dp1_held_label):
             wdg.setVisible(dp1_model or mode == LINEAR_SLOPE_MODEL)
         for wdg in (self.ref_offset_label, self.ref_offset_row, self.ref_offset, self.offset_max):
             wdg.setVisible(mode in REFERENCE_OFFSET_MODES and t != "none")
