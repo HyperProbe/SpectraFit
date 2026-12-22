@@ -28,6 +28,7 @@ def test_widget_full_workflow(tmp_path, qtbot):
         w.ref_col.setValue(0)
         _set_combo_data(w.mode_combo, "fixed_b")
         w.fixed_b.setValue(1.2)
+        _set_combo_data(w.pl_mode, "constant")
         w.out_edit.setText(str(tmp_path / "out"))
         cfg = w.gather_config()
         assert cfg.reference.pixel == [0, 0] and cfg.model.mode == "fixed_b"

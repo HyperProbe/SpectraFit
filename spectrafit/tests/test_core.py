@@ -24,6 +24,8 @@ def _cfg(tmp_path, mat, mode="free_scattering", ref="pixel", **kw):
     cfg.reference.type = ref
     cfg.reference.pixel = [0, 0]
     cfg.model.mode = mode
+    cfg.pathlength.mode = "constant"  # the synthetic cubes use a 1 cm pathlength …
+    cfg.model.reference_offset = False  # … and have no brightness offset
     cfg.output.folder = str(tmp_path / "out")
     for k, v in kw.items():
         sec, attr = k.split("__")
@@ -779,7 +781,7 @@ def test_tissue_example_is_physical_and_recoverable(tmp_path):
     cfg.data.binning = 1
     cfg.reference.type, cfg.reference.pixel = "pixel", [int(r), int(c)]
     cfg.chromophores.names = ["HbO2", "HHb", "oxCCO", "redCCO", "water", "fat"]
-    cfg.model.mode = "no_scattering"
+    cfg.model.mode, cfg.pathlength.mode = "no_scattering", "constant"
     res = run(cfg)
     for k in ("HbO2", "HHb"):
         assert np.nanmax(np.abs(res.maps[k] - sim[k])) < 0.02 * np.ptp(sim[k])

@@ -30,6 +30,8 @@ def config(path, mode="free_scattering", absolute=False):
     cfg.reference.type = "none" if absolute else "pixel"
     cfg.reference.pixel = None if absolute else [0, 0]
     cfg.model.mode = mode
+    cfg.pathlength.mode = "constant"  # the synthetic cubes use a 1 cm pathlength and no brightness offset
+    cfg.model.reference_offset = False
     cfg.model.fixed_b = 1.2
     cfg.model.reference_scattering.method = "manual"
     cfg.model.reference_scattering.a0 = 20.0

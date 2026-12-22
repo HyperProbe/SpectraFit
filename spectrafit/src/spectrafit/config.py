@@ -16,11 +16,17 @@ from typing import Any, Dict, List, Optional
 import yaml
 
 DELTA_P1_MODEL = "delta_p1_reflectance"
-MODES = ("no_scattering", "fixed_b", "free_scattering", DELTA_P1_MODEL)
+LINEAR_SLOPE_MODEL = "linear_scattering_slope"
+MODES = ("no_scattering", "fixed_b", "free_scattering", LINEAR_SLOPE_MODEL, DELTA_P1_MODEL)
+REFERENCE_OFFSET_MODES = (LINEAR_SLOPE_MODEL, DELTA_P1_MODEL)
+"""Models that can fit a constant offset (brightness) relative to a reference (model.reference_offset)."""
+SLOPE_PATHLENGTH_MODES = ("delta_p1", "jacques")
+"""Pathlengths of the linear scattering-slope model: its scattering term needs the PL and μa of the same tissue."""
 MODE_LABELS = {
     "no_scattering": "Linear, no scattering",
-    "fixed_b": "Linear, scattering with fixed power b",
-    "free_scattering": "Scattering amplitude a and power b free",
+    "fixed_b": "Linear, empirical background with fixed power b",
+    "free_scattering": "Empirical background, a and b free (as in the paper code)",
+    LINEAR_SLOPE_MODEL: "Linear, change of scattering slope b (small changes)",
     DELTA_P1_MODEL: "δ-P1 reflectance (physical, pathlength per pixel)",
 }
 
@@ -137,7 +143,7 @@ class ScatteringReference:
 
 @dataclass
 class ModelSettings:
-    mode: str = "free_scattering"
+    mode: str = DELTA_P1_MODEL
     fixed_b: float = 1.0
     """Scattering power used in 'fixed_b' mode (same for reference and pixels; Δa is fitted)."""
     reference_scattering: ScatteringReference = field(default_factory=ScatteringReference)
@@ -151,12 +157,19 @@ class ModelSettings:
     """Reference wavelength (nm) of the power law a·(λ/λ0)^-b."""
     absolute_offset: bool = True
     """Absolute mode (no reference): fit a wavelength-independent offset G."""
+    reference_offset: bool = True
+    """With a reference, δ-P1 reflectance and linear scattering-slope models: also fit a wavelength-independent
+    offset G per pixel. It absorbs brightness differences between pixel and reference (uneven illumination, tissue
+    height or tilt), which change ΔA by the same amount at every wavelength.
+    Settings files that name a model but not this setting (written before it existed) are read with it off."""
+    offset_max: float = 0.1
+    """Limit of that offset, |G| ≤ offset_max, in attenuation units (0.1 ≈ 10 % brightness)."""
     fix_scattering_amplitude: bool = True
     """δ-P1 reflectance model: hold the scattering amplitude a (μs′ at λ0) at the tissue value
     (pathlength.tissue). Reflectance alone only fixes the ratio μs′/μa, so the model needs one anchor
     for the absolute scale: this, or held_chromophores."""
     held_chromophores: List[str] = field(default_factory=list)
-    """δ-P1 reflectance model: chromophores held at their baseline concentration instead of fitted
+    """δ-P1 reflectance and linear scattering-slope models: chromophores held at their baseline concentration instead of fitted
     (e.g. [water] with a fit range reaching ~970 nm, as an anchor for the absolute scale)."""
 
 
@@ -174,7 +187,7 @@ class TissueSettings:
 
 @dataclass
 class PathlengthSettings:
-    mode: str = "constant"
+    mode: str = "delta_p1"
     constant: float = 1.0
     file: Optional[str] = None
     """Two-column file wavelength_nm, pathlength_cm (mode 'table_file')."""
@@ -246,6 +259,9 @@ class Config:
     @classmethod
     def from_dict(cls, d: dict) -> "Config":
         cfg = _from_dict(cls, d or {})
+        model = (d or {}).get("model") or {}
+        if "mode" in model and "reference_offset" not in model:
+            cfg.model.reference_offset = False  # older settings file: keep reproducing its results
         cfg.validate()
         return cfg
 
@@ -301,6 +317,13 @@ class Config:
             _check(len(self.data.crop) == 4, "data.crop must be [row_start, row_stop, col_start, col_stop]")
         if self.pathlength.mode == "table_file" and self.model.mode != DELTA_P1_MODEL:
             _check(bool(self.pathlength.file), "pathlength.file is required for mode 'table_file'")
+        _check(self.model.offset_max > 0, "model.offset_max must be positive")
+        if self.model.mode == LINEAR_SLOPE_MODEL:
+            _check(self.pathlength.mode in SLOPE_PATHLENGTH_MODES,
+                   "The linear scattering-slope model needs a pathlength computed from the baseline tissue: choose the "
+                   "δ-P1 model (recommended) or the Jacques model (pathlength.mode: delta_p1 or jacques).")
+            _check(isinstance(self.model.held_chromophores, list),
+                   "model.held_chromophores must be a list of chromophore names")
         _check(int(self.solver.max_iterations) >= 1, "solver.max_iterations must be 1 or larger")
         _check(0.0 <= self.pathlength.tissue.g < 1.0, "pathlength.tissue.g (anisotropy) must be in [0, 1)")
         _check(self.model.scattering_scale is None or self.model.scattering_scale > 0,

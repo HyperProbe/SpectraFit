@@ -135,7 +135,7 @@ SpectraFit also appears in napari under *Plugins → SpectraFit*.
 <p><em>Plot reference spectrum</em> shows what will be used.</p>
 <h3 id="tab-3-model">Tab 3 · Model</h3>
 <p><strong>Fit range</strong> (default 530–750 nm) and wavelengths to <strong>leave out</strong> (e.g. <code>600-610, 700-705</code>).</p>
-<p><strong>Model</strong>, with a reference (ΔA = −ln(R / R_ref)):</p>
+<p><strong>Model</strong>, with a reference (ΔA = −ln(R / R_ref)). The default is <em>δ-P1 reflectance</em> with the brightness offset:</p>
 <table>
 <thead>
 <tr>
@@ -151,14 +151,19 @@ SpectraFit also appears in napari under *Plugins → SpectraFit*.
 <td>Δc</td>
 </tr>
 <tr>
-<td>Linear, fixed b</td>
+<td>Linear, empirical background with fixed b</td>
 <td>ΔA = PL · M Δc + s · Δa · (λ/λ₀)^−b</td>
 <td>Δc, Δa (b is fixed, the same for reference and pixels)</td>
 </tr>
 <tr>
-<td>a and b free</td>
+<td>Empirical background, a and b free</td>
 <td>ΔA = PL · M Δc + s · [a (λ/λ₀)^−b − a₀ (λ/λ₀)^−b₀]</td>
 <td>Δc, a ∈ [0, a_max], b ∈ [0, b_max]</td>
+</tr>
+<tr>
+<td>Linear, slope b</td>
+<td>ΔA = PL · M Δc + Δb · μa,ref · PL · ln(λ/λ₀), PL from the δ-P1 or Jacques model</td>
+<td>Δc, Δb (μs′ at λ₀ is held)</td>
 </tr>
 <tr>
 <td>δ-P1 reflectance</td>
@@ -167,8 +172,10 @@ SpectraFit also appears in napari under *Plugins → SpectraFit*.
 </tr>
 </tbody>
 </table>
+<p><strong>Offset with a reference</strong> (δ-P1 reflectance and <em>Linear, slope b</em>; on by default, but off for older settings files that name a model and do not mention it). Uneven light, tissue height or tilt changes ΔA by the same amount at every wavelength. <em>Fit a constant offset G</em> absorbs this per pixel, limited to ±0.1 by default (<code>model.reference_offset</code>, <code>model.offset_max</code>).</p>
+<p><strong><em>Linear, slope b</em></strong> is the δ-P1 reflectance model for small changes: A depends only on μa/μs′, so a scattering change acts as −μa·PL·Δln μs′. Use the δ-P1 model for blood-rich pixels.</p>
 <p>Without a reference only the δ-P1 reflectance model is available; it is applied to A = −ln R, with concentrations ≥ 0 and an optional constant offset G. Here M holds the absorption spectra (natural log, cm⁻¹ per concentration unit) and PL is the pathlength in cm. The scattering factor is s = 1/(1 − g), with the same anisotropy g as the tissue optics (default 0.9, so s = 10, as in the paper code), and λ₀ = 500 nm (both editable under <em>Advanced</em>; an s entered there overrides 1/(1 − g)).</p>
-<p>The first three are Beer–Lambert models: one pathlength curve is used for every pixel. The pathlength multiplies the absorption only, as in the modified Beer–Lambert law (A = PL · μa + G). The scattering term is an empirical approximation of the attenuation caused by scattering (the G term). The Beer–Lambert models need a reference, because the pathlength options give the differential pathlength ∂A/∂μa, which describes changes and not the absolute attenuation.</p>
+<p>All models except δ-P1 reflectance are Beer–Lambert models: one pathlength curve is used for every pixel. In the first three the pathlength multiplies the absorption only, as in the modified Beer–Lambert law (A = PL · μa + G). <strong>Their a and b are nuisance parameters, not the tissue's scattering:</strong> they describe an empirical smooth background. In diffuse reflectance more scattering lowers the attenuation, with the spectral shape μa·PL rather than a power law, so real scattering changes also end up in the concentrations. The Beer–Lambert models need a reference, because the pathlength options give the differential pathlength ∂A/∂μa, which describes changes and not the absolute attenuation.</p>
 <p>In the <em>a and b free</em> model the reference's own scattering (a₀, b₀) is needed. It is either found by the same grid search as in the paper code (every grid point fits the whole subsampled image; the pair with the lowest mean error wins) or entered by hand. The default grid of 3 steps for a only tries a₀ = 0, 33.3 and 66.7; increase <em>a steps</em> for a finer search.</p>
 <p><strong>δ-P1 reflectance model.</strong> Instead of a pathlength, this model computes each pixel's diffuse reflectance from its own absorption μa = Σ c · spectrum and reduced scattering μs′ = a (λ/λ₀)^−b, using the δ-P1 approximation of light transport in a homogeneous, semi-infinite tissue under wide-field illumination (<a href="https://doi.org/10.1117/1.1695412">Carp, Prahl &amp; Venugopalan 2004</a>; anisotropy g and refractive index n from <em>Tissue optics</em>). Every pixel therefore gets its own pathlength, which follows from its fitted μa and μs′, and a and b are the tissue's actual μs′ (a in cm⁻¹ at λ₀). It is non-linear and fitted pixel by pixel.</p>
 <ul>
@@ -193,7 +200,7 @@ SpectraFit also appears in napari under *Plugins → SpectraFit*.
 </tr>
 <tr>
 <td>Gray matter (fixed curve)</td>
-<td>measured gray-matter curve, 450–950 nm; the same whatever the baselines and tissue optics</td>
+<td>simulated (Monte Carlo) gray-matter curve, 450–950 nm, for about 85 % oxygen saturation and g = 0.85; the same whatever the baselines and tissue optics, and 15–17 % longer at 620–650 nm than for the default 70 % saturation</td>
 <td><code>pathlength_from_wavelength</code></td>
 </tr>
 <tr>
@@ -202,7 +209,7 @@ SpectraFit also appears in napari under *Plugins → SpectraFit*.
 <td>–</td>
 </tr>
 <tr>
-<td>δ-P1 model, tissue baseline</td>
+<td>δ-P1 model, tissue baseline (default)</td>
 <td>from μa = Σ baseline · spectrum and μs′ = a (λ/500)^−b, with anisotropy g and refractive index n</td>
 <td><code>gray_matter_delta_p1</code></td>
 </tr>
@@ -311,7 +318,7 @@ wavelength_nm,value
 </tr>
 </tbody>
 </table>
-<p>Maps: one per chromophore (Δc, or c without reference); scattering (<code>a</code>, <code>b</code>, <code>delta_a</code>, <code>delta_b</code>; in the δ-P1 reflectance model a is μs′ at λ₀ in cm⁻¹), or <code>offset</code> without reference; derived <code>HbT</code>, <code>diffCCO</code> and <code>StO2</code>; <code>residual_rms</code> (fit quality); <code>se_*</code> (standard error of every fitted quantity, in the saved results only); and <code>flag</code> (0 ok, 1 a parameter at its limit, 2 not converged). Held parameters of the δ-P1 reflectance model have no standard error (NaN). In differential mode StO₂ is computed from the baseline plus the fitted changes, and its label says so; with a constant pathlength the label also gives the pathlength the changes assume (1 cm = unitary). Pixels that were not fitted are NaN.</p>
+<p>Maps: one per chromophore (Δc, or c without reference); scattering (<code>a</code>, <code>b</code>, <code>delta_a</code>, <code>delta_b</code>; in the δ-P1 reflectance model a is μs′ at λ₀ in cm⁻¹; in the two empirical-background models they are not tissue scattering); <code>offset</code> (brightness) if fitted; derived <code>HbT</code>, <code>diffCCO</code> and <code>StO2</code>; <code>residual_rms</code> (fit quality); <code>se_*</code> (standard error of every fitted quantity, in the saved results only); and <code>flag</code> (0 ok, 1 a parameter at its limit, 2 not converged). Held parameters of the δ-P1 reflectance model have no standard error (NaN). In differential mode StO₂ is computed from the baseline plus the fitted changes, and its label says so; with a constant pathlength the label also gives the pathlength the changes assume (1 cm = unitary). Pixels that were not fitted are NaN.</p>
 <hr>
 <h2 id="4-command-line-and-batch-processing">4. Command line and batch processing</h2>
 <pre><code class="language-bash">spectrafit                          # open the program
@@ -326,9 +333,9 @@ spectrafit example ~/spectrafit_example   # simulated test image, its true maps 
 <hr>
 <h2 id="5-things-to-know-about-accuracy">5. Things to know about accuracy</h2>
 <ul>
-<li><strong>Water and fat are barely constrained below ~750 nm.</strong> Their absorption there is tiny, and it can be traded against the scattering term. In the simulated example (<code>spectrafit example</code>; 530–750 nm, noise 0.1 %) their standard errors are 13 % and 320 % of the typical tissue content, and the program warns about exactly this. Use a range extending into the near infrared (e.g. 500–900 nm) if water and fat matter.</li>
+<li><strong>Water and fat are barely constrained below ~750 nm.</strong> Their absorption there is tiny, and it can be traded against the scattering slope and the offset. In the simulated example (<code>spectrafit example</code>; 530–750 nm, noise 0.1 %) their standard errors are about 10 % and 360 % of the typical tissue content, the program warns about fat, and about one pixel in eight is flagged because fat reaches zero. Holding both at their baseline (<em>Hold at baseline</em>: <code>water, fat</code>) avoids this. Use a range extending into the near infrared (e.g. 500–900 nm) if water and fat matter.</li>
 <li><strong>Check the standard errors</strong> before interpreting a chromophore map: the run notes list the typical standard error of each chromophore, and a map whose values are not much larger than it is noise. The per-pixel <code>se_*</code> maps are in the saved results but not in the map list: they all show the pattern of the fit-residual map, each scaled by its own factor (the error at a pixel is its residual times a factor set by the model), so the residual map shows <em>where</em> the fit is less certain and the number shows <em>how much</em> for each chromophore.</li>
-<li><strong>Haemoglobins and CCO</strong> are well determined in 530–750 nm. On the example, ΔHbO2 is recovered to within 1 % of its range.</li>
+<li><strong>Haemoglobins</strong> are well determined in 530–750 nm, <strong>CCO</strong> less so. On the example, ΔHbO2 is recovered to within 1 % of its range; the much smaller CCO changes have a typical error of about 10 % of their range (up to about 40 % in the worst 5 % of pixels). The example is made with the same δ-P1 model that fits it, so this shows that the fit works, not how accurate the model is in real tissue. Against Monte Carlo simulations of homogeneous tissue the δ-P1 model gives haemoglobin changes about 10–15 % too large, and a wrong assumed μs′ scales all concentrations with it.</li>
 <li><strong>Binning</strong> reduces noise as well as run time; 4×4 is a good start for 2048×2048 images.</li>
 <li><strong>The δ-P1 reflectance model fixes ratios, not scale, on its own.</strong> Its concentrations and pathlengths are as accurate as the anchor (the held μs′ amplitude, or held chromophores); StO₂ is not affected. On simulated tissue with 0.5 % noise, whose μs′ differed from the assumed value by 18 % (median), holding a gave haemoglobin errors of the same size (median 15–18 %) and StO₂ within 0.5 percentage points; holding water with a fit range of 530–1000 nm gave 1–3 %.</li>
 <li><strong>Speed</strong> for 512×512 pixels (2048² binned 4×): linear models take under 1 s. <em>a and b free</em> takes about 70 s on one core plus about 90 s for the a₀/b₀ grid search (skip it by entering a₀, b₀); both run on several cores, which on two cores halves the time and on an 8-core laptop should cut it 4–6 times. The δ-P1 reflectance model takes about two thirds of the time of <em>a and b free</em> and needs no grid search. Reading a 2 GB 2048×2048×127 file with binning takes a few seconds and about 0.4 GB of memory.</li>
