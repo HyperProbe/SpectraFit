@@ -172,7 +172,7 @@ Settings files refer to added chromophores by their file path, so the settings a
 
 ### Tab 5 · Run
 
-Press **Run fit**. Afterwards the main maps are ticked in the list, each with a colour bar on the image; StO₂ and the others can be ticked too. Progress is shown at the bottom, and *Stop* interrupts. **Processor cores** (1 to the number of cores minus one; default all but one, so the computer stays usable) speeds up the non-linear fits (*a and b free*, *δ-P1 reflectance*) and the a₀/b₀ grid search; the results are identical to one core. The linear models are already fast and always use one core. With *save after each run* ticked, every run creates a new time-stamped folder. The maps appear as layers; click a name in the list to view it, or tick *side by side* to compare several. Notes and warnings about the run appear below the list.
+Press **Run fit**. Afterwards the main maps are ticked in the list, each with a colour bar on the image; StO₂ and the others can be ticked too. Progress is shown at the bottom, and *Stop* interrupts. **Processor cores** (1 to the number of cores minus one; default all but one, so the computer stays usable) speeds up the non-linear fits (*a and b free*, *δ-P1 reflectance*) and the a₀/b₀ grid search; the results are the same as with one core, apart from rounding in the last digit. The linear models are already fast and always use one core. With *save after each run* ticked, every run creates a new time-stamped folder. The maps appear as layers; click a name in the list to view it, or tick *side by side* to compare several. Notes and warnings about the run appear below the list.
 
 **Save settings…** (top) writes the current settings to a file; **Load settings…** restores them.
 

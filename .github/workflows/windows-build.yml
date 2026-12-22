@@ -16,6 +16,12 @@ on:
         description: "Release to attach the files to, e.g. v0.2.0 (a draft is fine). Empty: only keep them as a download of this run."
         required: false
         default: ""
+  workflow_call:  # used by release.yml, which attaches the files itself
+    inputs:
+      release_tag:
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: write  # only used to attach the files to the release

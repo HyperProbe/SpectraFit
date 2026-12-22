@@ -405,8 +405,8 @@ def test_dp1_model_parallel_matches_serial(tmp_path):
         out[cores] = run(cfg)
     assert any("2 processor cores" in n for n in out[2].notes)
     for k in ("HbO2", "HHb", "b", "residual_rms", "se_HbO2", "flag"):
-        np.testing.assert_allclose(out[2].maps[k], out[1].maps[k], rtol=1e-10, atol=1e-14, equal_nan=True)
-    np.testing.assert_allclose(out[2].pathlength, out[1].pathlength, rtol=1e-10, equal_nan=True)
+        np.testing.assert_allclose(out[2].maps[k], out[1].maps[k], rtol=1e-6, atol=1e-9, equal_nan=True)  # float32
+    np.testing.assert_allclose(out[2].pathlength, out[1].pathlength, rtol=1e-6, equal_nan=True)
 
 
 def test_fast_matches_exact_solver(tmp_path):
@@ -703,7 +703,7 @@ def test_parallel_matches_serial(tmp_path):
     assert (out[1].a0, out[1].b0) == (out[2].a0, out[2].b0)
     assert any("2 processor cores" in n for n in out[2].notes)
     for k in ("HbO2", "HHb", "oxCCO", "b", "residual_rms", "se_HbO2"):
-        np.testing.assert_allclose(out[2].maps[k], out[1].maps[k], rtol=1e-10, atol=1e-14, equal_nan=True)
+        np.testing.assert_allclose(out[2].maps[k], out[1].maps[k], rtol=1e-6, atol=1e-9, equal_nan=True)  # float32
 
 
 # ------------------------------------------------------------------ ENVI (HELICOID format)

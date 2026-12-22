@@ -1,0 +1,122 @@
+# The release button: Actions → "Release" → Run workflow (on main).
+#
+# Takes the version from spectrafit/pyproject.toml and the text from release-notes/v<version>.md, tests and builds
+# for Windows, macOS and Linux, and creates a DRAFT release with all files. Nothing is public until someone opens
+# the draft and presses "Publish release". Can be run again: it then updates the draft.
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check version and notes
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: version
+        name: Version, notes, and not published yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [ "$GITHUB_REF" = refs/heads/main ] || fail "Run this workflow on main, not on $GITHUB_REF_NAME."
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' spectrafit/pyproject.toml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Unexpected version '$version' in spectrafit/pyproject.toml."
+          grep -qx "__version__ = \"$version\"" spectrafit/src/spectrafit/__init__.py || fail "__init__.py has another version than pyproject.toml ($version)."
+          [ -s "release-notes/v$version.md" ] || fail "release-notes/v$version.md is missing."
+          status=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/git/ref/tags/v$version")
+          case "$status" in
+            404) ;;
+            200) fail "Version $version is already released (tag v$version exists). Raise the version number first." ;;
+            *) fail "Could not check whether v$version exists (HTTP $status). Try again." ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  windows:
+    name: Windows
+    needs: check
+    permissions:
+      contents: write  # requested by the called workflow; without a release tag it writes nothing
+    uses: ./.github/workflows/windows-build.yml
+
+  app:
+    name: macOS and Linux
+    needs: check
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/app-build.yml
+
+  draft:
+    name: Create the draft release
+    needs: [check, windows, app]
+    # also when "app" did not succeed: the first step decides, see there
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.windows.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write  # to create the draft
+      actions: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # GitHub sometimes has no free Mac with an Apple chip and gives up after 15 minutes. Only then is that test
+      # optional; a test that ran and failed always stops the release.
+      - name: macOS and Linux tests passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          jobs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+                 --jq '.jobs[] | [.name, (.conclusion // "none"), (if (.runner_name // "") == "" then "never started" else "started" end)] | join("|")')
+          for os in ubuntu-24.04 macos-15-intel macos-15; do
+            result=$(grep -F "Install and test ($os)|" <<< "$jobs" | cut -d'|' -f2- || true)
+            echo "$os: ${result:-not found}"
+            case "$os|$result" in
+              *"|success|"*) ;;
+              "macos-15|cancelled|never started")
+                echo "::warning::Not tested on a Mac with an Apple chip: GitHub had no free machine."
+                echo "**Not tested on a Mac with an Apple chip** (GitHub had no free machine). Use *Re-run failed jobs* to try again, or try the app on such a Mac before publishing." >> "$GITHUB_STEP_SUMMARY" ;;
+              *) echo "::error::The test on $os did not pass."; exit 1 ;;
+            esac
+          done
+
+      - name: Create or update the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --name SpectraFit-windows --dir files
+          gh run download "$GITHUB_RUN_ID" --name SpectraFit-app --dir files
+          expected=("SpectraFit-$VERSION-windows-x64-setup.exe" "SpectraFit-$VERSION-windows-x64-setup.exe.sha256"
+                    "SpectraFit-$VERSION-windows-x64.zip" "SpectraFit-$VERSION-windows-x64.zip.sha256"
+                    "SpectraFit-app-v$VERSION.zip")
+          cd files
+          for f in "${expected[@]}"; do [ -s "$f" ] || { echo "::error::$f is missing"; exit 1; }; done
+          tag="v$VERSION"; notes="../release-notes/$tag.md"
+          state=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || echo none)
+          case "$state" in
+            none)  gh release create "$tag" --draft --target "$GITHUB_SHA" --title "SpectraFit $VERSION" --notes-file "$notes" "${expected[@]}" ;;
+            true)  gh release edit "$tag" --draft --target "$GITHUB_SHA" --title "SpectraFit $VERSION" --notes-file "$notes"
+                   gh release upload "$tag" "${expected[@]}" --clobber ;;
+            *)     echo "::error::$tag is already published; it is not changed."; exit 1 ;;
+          esac
+          echo "Draft ready: [review and publish SpectraFit $VERSION]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases)" >> "$GITHUB_STEP_SUMMARY"
