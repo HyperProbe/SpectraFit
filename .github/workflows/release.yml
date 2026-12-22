@@ -1,0 +1,99 @@
+# The release button: Actions → "Release" → Run workflow (on main).
+#
+# Takes the version from spectrafit/pyproject.toml and the text from release-notes/v<version>.md, tests and builds
+# for Windows, macOS and Linux, and creates a DRAFT release with all files. Nothing is public until someone opens
+# the draft and presses "Publish release". Can be run again: it then updates the draft.
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check version and notes
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: version
+        name: Version, notes, and not published yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [ "$GITHUB_REF" = refs/heads/main ] || fail "Run this workflow on main, not on $GITHUB_REF_NAME."
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' spectrafit/pyproject.toml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Unexpected version '$version' in spectrafit/pyproject.toml."
+          grep -qx "__version__ = \"$version\"" spectrafit/src/spectrafit/__init__.py || fail "__init__.py has another version than pyproject.toml ($version)."
+          [ -s "release-notes/v$version.md" ] || fail "release-notes/v$version.md is missing."
+          status=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/git/ref/tags/v$version")
+          case "$status" in
+            404) ;;
+            200) fail "Version $version is already released (tag v$version exists). Raise the version number first." ;;
+            *) fail "Could not check whether v$version exists (HTTP $status). Try again." ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  windows:
+    name: Windows
+    needs: check
+    permissions:
+      contents: write  # requested by the called workflow; without a release tag it writes nothing
+    uses: ./.github/workflows/windows-build.yml
+
+  app:
+    name: macOS and Linux
+    needs: check
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/app-build.yml
+
+  draft:
+    name: Create the draft release
+    needs: [check, windows, app]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write  # to create the draft
+      actions: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Create or update the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --name SpectraFit-windows --dir files
+          gh run download "$GITHUB_RUN_ID" --name SpectraFit-app --dir files
+          expected=("SpectraFit-$VERSION-windows-x64-setup.exe" "SpectraFit-$VERSION-windows-x64-setup.exe.sha256"
+                    "SpectraFit-$VERSION-windows-x64.zip" "SpectraFit-$VERSION-windows-x64.zip.sha256"
+                    "SpectraFit-app-v$VERSION.zip")
+          cd files
+          for f in "${expected[@]}"; do [ -s "$f" ] || { echo "::error::$f is missing"; exit 1; }; done
+          tag="v$VERSION"; notes="../release-notes/$tag.md"
+          state=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || echo none)
+          case "$state" in
+            none)  gh release create "$tag" --draft --target "$GITHUB_SHA" --title "SpectraFit $VERSION" --notes-file "$notes" "${expected[@]}" ;;
+            true)  gh release edit "$tag" --draft --target "$GITHUB_SHA" --title "SpectraFit $VERSION" --notes-file "$notes"
+                   gh release upload "$tag" "${expected[@]}" --clobber ;;
+            *)     echo "::error::$tag is already published; it is not changed."; exit 1 ;;
+          esac
+          echo "Draft ready: [review and publish SpectraFit $VERSION]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases)" >> "$GITHUB_STEP_SUMMARY"

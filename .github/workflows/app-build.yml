@@ -1,0 +1,106 @@
+# Packs the macOS/Linux app zip, installs it with install.sh on both systems like a user would, and tests the
+# installed program. Start it by hand: Actions → "macOS and Linux build" → Run workflow. It publishes nothing.
+name: macOS and Linux build
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:  # TEMPORARY, for testing this file before it is merged
+    branches: [release-workflow]
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Pack the app zip
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' spectrafit/pyproject.toml)
+          git archive --format=zip --prefix=SpectraFit-app/ -o "SpectraFit-app-v$version.zip" HEAD:spectrafit
+          unzip -tq "SpectraFit-app-v$version.zip"
+
+      - name: Keep the zip as a download of this run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: SpectraFit-app
+          path: SpectraFit-app-v*.zip
+          if-no-files-found: error
+
+  install:
+    needs: pack
+    name: Install and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      actions: read  # to download the zip of this run
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    env:
+      PY: .spectrafit/env/bin
+    steps:
+      - name: Download the app zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name SpectraFit-app --dir zip
+          unzip -q zip/SpectraFit-app-v*.zip
+
+      - name: System libraries for the window (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-keysyms1 libxcb-xinerama0 libegl1 libgl1-mesa-dri
+
+      - name: Install like a user (install.sh)
+        run: |
+          mkdir -p "$HOME/Desktop"
+          bash SpectraFit-app/install.sh
+          if [ "$RUNNER_OS" = macOS ]; then test -x "$HOME/Desktop/SpectraFit.command"; else test -f "$HOME/.local/share/applications/spectrafit.desktop"; fi
+
+      - name: The installed program has the right version and recovers the example
+        run: |
+          want=$(sed -n 's/^version = "\(.*\)"/\1/p' SpectraFit-app/pyproject.toml)
+          "$HOME/$PY/spectrafit" example "$RUNNER_TEMP/example"
+          "$HOME/$PY/spectrafit" run "$RUNNER_TEMP/example/example_settings.yaml" -o "$RUNNER_TEMP/results"
+          WANT="$want" "$HOME/$PY/python" - <<'PY'
+          import os
+
+          import numpy as np
+          import spectrafit
+
+          assert spectrafit.__version__ == os.environ["WANT"], spectrafit.__version__
+          tmp = os.environ["RUNNER_TEMP"]
+          fit, truth = np.load(f"{tmp}/results/results.npz"), np.load(f"{tmp}/example/example_truth.npz")
+          for k in ("HbO2", "HHb"):
+              error = np.nanpercentile(np.abs(fit[k] - truth[k]), 95) / np.ptp(truth[k])
+              print(f"{k}: 95 % of the pixels within {100 * error:.2f} % of the range")
+              assert error < 0.03
+          PY
+
+      - name: Install the test tools
+        run: |
+          UV=$(command -v uv || echo "$HOME/.local/bin/uv")
+          "$UV" pip install --quiet --python "$HOME/$PY/python" pytest pytest-qt "markdown==3.11"
+
+      - name: Tests
+        working-directory: SpectraFit-app
+        run: '"$HOME/$PY/python" -m pytest -q -p no:cacheprovider tests --ignore=tests/test_gui.py'
+
+      - name: Tests of the window (Linux)
+        if: runner.os == 'Linux'
+        working-directory: SpectraFit-app
+        run: xvfb-run -a -s "-screen 0 1920x1200x24" "$HOME/$PY/python" -m pytest -q -p no:cacheprovider tests/test_gui.py
+
+      - name: Tests of the window (macOS)
+        if: runner.os == 'macOS'
+        working-directory: SpectraFit-app
+        run: '"$HOME/$PY/python" -m pytest -q -p no:cacheprovider tests/test_gui.py'
