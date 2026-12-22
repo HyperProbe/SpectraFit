@@ -39,6 +39,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
+      contents: read
       actions: read  # to download the zip of this run
     strategy:
       fail-fast: false
@@ -47,6 +48,12 @@ jobs:
     env:
       PY: .spectrafit/env/bin
     steps:
+      - name: Check out (for the tests, which are not part of the zip)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: repo
+          persist-credentials: false
+
       - name: Download the app zip
         env:
           GH_TOKEN: ${{ github.token }}
@@ -90,17 +97,18 @@ jobs:
         run: |
           UV=$(command -v uv || echo "$HOME/.local/bin/uv")
           "$UV" pip install --quiet --python "$HOME/$PY/python" pytest pytest-qt "markdown==3.11"
+          cd repo/spectrafit && "$HOME/$PY/python" -c "import spectrafit; print(spectrafit.__file__); assert 'site-packages' in spectrafit.__file__"
 
-      - name: Tests
-        working-directory: SpectraFit-app
+      - name: Tests of the installed program
+        working-directory: repo/spectrafit
         run: '"$HOME/$PY/python" -m pytest -q -p no:cacheprovider tests --ignore=tests/test_gui.py'
 
       - name: Tests of the window (Linux)
         if: runner.os == 'Linux'
-        working-directory: SpectraFit-app
+        working-directory: repo/spectrafit
         run: xvfb-run -a -s "-screen 0 1920x1200x24" "$HOME/$PY/python" -m pytest -q -p no:cacheprovider tests/test_gui.py
 
       - name: Tests of the window (macOS)
         if: runner.os == 'macOS'
-        working-directory: SpectraFit-app
+        working-directory: repo/spectrafit
         run: '"$HOME/$PY/python" -m pytest -q -p no:cacheprovider tests/test_gui.py'
