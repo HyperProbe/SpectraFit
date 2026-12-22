@@ -105,7 +105,7 @@ The differential Beer–Lambert law fits *changes* relative to a reference spect
 | Linear, slope b | ΔA = PL · M Δc + Δb · μa,ref · PL · ln(λ/λ₀), PL from the δ-P1 or Jacques model | Δc, Δb (μs′ at λ₀ is held) |
 | δ-P1 reflectance | ΔA = A(μa, μs′) − A(μa,ref, μs′,ref), with A = −ln R_d from the δ-P1 model (below) | Δc, b ∈ [0, b_max], and a unless it is held |
 
-**Offset with a reference** (δ-P1 reflectance and *Linear, slope b*; on by default, but off for older settings files that name a model and do not mention it). Uneven light, tissue height or tilt changes ΔA by the same amount at every wavelength. *Fit a constant offset G* absorbs this per pixel, limited to ±0.1 by default (`model.reference_offset`, `model.offset_max`).
+**Offset with a reference** (δ-P1 reflectance and *Linear, slope b*; on by default, but off for older settings files that name a model and do not mention it). Uneven light, tissue height or tilt changes ΔA by the same amount at every wavelength. *Brightness offset* absorbs this per pixel, limited to ±0.1 by default (`model.reference_offset`, `model.offset_max`).
 
 ***Linear, slope b*** is the δ-P1 reflectance model for small changes: A depends only on μa/μs′, so a scattering change acts as −μa·PL·Δln μs′. Use the δ-P1 model for blood-rich pixels.
 

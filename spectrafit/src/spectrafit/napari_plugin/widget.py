@@ -71,6 +71,7 @@ def _compact_combo(c: QComboBox) -> None:
 
     c.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
     c.setMinimumContentsLength(10)
+    c.setMinimumWidth(120)  # otherwise some styles still take the longest option as the minimum
     c.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
     view = c.view()
     view.setMinimumWidth(max((view.fontMetrics().horizontalAdvance(c.itemText(i)) for i in range(c.count())),
@@ -996,6 +997,8 @@ class SpectraFitWidget(QWidget):
         w = QWidget()
         lay = QVBoxLayout(w)
         f1 = QFormLayout()
+        # macOS keeps fields at their preferred size by default, which cuts off the model name
+        f1.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.range_lo = _dspin(200, 3000, 530, 5, 1, " nm")
         self.range_hi = _dspin(200, 3000, 750, 5, 1, " nm")
         self.range_lo.valueChanged.connect(self._update_chromophore_plot)
@@ -1038,14 +1041,21 @@ class SpectraFitWidget(QWidget):
                                    "barely determine them; or water as the scale anchor instead of a, with a fit "
                                    "range up to ~970 nm (untick the box above).")
         f1.addRow("", self.dp1_held_hint)
-        self.ref_offset = QCheckBox("fit a constant offset G, up to ±")
+        self.ref_offset = QCheckBox("fit, up to ±")
         self.ref_offset.setToolTip("Brightness of each pixel relative to the reference (uneven light, tissue height or "
                                    "tilt). It shifts ΔA equally at every wavelength; without G it leaks into the "
                                    "chromophores, above all CCO. 0.1 is about 10 % brightness.")
         self.ref_offset.setChecked(ModelSettings().reference_offset)
         self.offset_max = _dspin(0.001, 10, 0.1, 0.01, 3)
         self.ref_offset.toggled.connect(self._update_chromophore_plot)
-        f1.addRow(self.ref_offset, self.offset_max)
+        # short label: a long one widens the label column and pushes every field of this tab to the right
+        self.ref_offset_label = QLabel("Brightness offset")
+        self.ref_offset_row = QWidget()
+        ol = QHBoxLayout(self.ref_offset_row)
+        ol.setContentsMargins(0, 0, 0, 0)
+        ol.addWidget(self.ref_offset)
+        ol.addWidget(self.offset_max, 1)
+        f1.addRow(self.ref_offset_label, self.ref_offset_row)
         lay.addLayout(f1)
         self.model_hint = _hint("")
         lay.addWidget(self.model_hint)
@@ -2149,7 +2159,7 @@ class SpectraFitWidget(QWidget):
             wdg.setVisible(dp1_model)
         for wdg in (self.dp1_held, self.dp1_held_label, self.dp1_held_hint):
             wdg.setVisible(dp1_model or mode == LINEAR_SLOPE_MODEL)
-        for wdg in (self.ref_offset, self.offset_max):
+        for wdg in (self.ref_offset_label, self.ref_offset_row, self.ref_offset, self.offset_max):
             wdg.setVisible(mode in REFERENCE_OFFSET_MODES and t != "none")
         self.refscat_box.setVisible(mode == "free_scattering" and t != "none")
         grid = self.refscat_method.currentData() == "grid"

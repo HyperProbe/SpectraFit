@@ -531,3 +531,28 @@ def test_hold_at_baseline_field(tmp_path, qtbot):
         assert w.dp1_held_hint.isHidden()
     finally:
         viewer.close()
+
+
+def test_model_tab_fits_the_panel_width(qtbot):
+    """No model may need sideways scrolling, and the fields must not move right when the model changes."""
+    from qtpy.QtWidgets import QApplication
+
+    from spectrafit.config import MODES
+    from spectrafit.napari_plugin.widget import SpectraFitWidget, _set_combo_data
+
+    viewer = napari.Viewer(show=False)
+    try:
+        w = SpectraFitWidget(viewer)
+        w.resize(520, 900)
+        w.show()
+        w.tabs.setCurrentIndex(2)
+        starts = []
+        for mode in MODES:
+            _set_combo_data(w.mode_combo, mode)
+            for _ in range(8):
+                QApplication.processEvents()
+            assert w.tabs.widget(2).horizontalScrollBar().maximum() == 0, mode
+            starts.append(w.mode_combo.x())
+        assert max(starts) - min(starts) < 60
+    finally:
+        viewer.close()
