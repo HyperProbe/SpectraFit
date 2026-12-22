@@ -661,3 +661,22 @@ def test_loaded_settings_do_not_bring_back_an_older_model(fitted_maps, tmp_path)
     assert widget.mode_combo.currentData() == "delta_p1_reflectance"
     _set_combo_data(widget.ref_type, "pixel")
     assert widget.mode_combo.currentData() == "delta_p1_reflectance"
+
+
+def test_pixel_filters_are_not_hidden_in_advanced(fitted_maps, tmp_path):
+    widget = fitted_maps[1]
+    for box in widget._mask_boxes():
+        box.setChecked(False)
+    widget.adv_box.setChecked(False)
+    assert widget.adv_box.isAncestorOf(widget.mask_min_on) and widget.mask_min_on.isHidden()
+    assert widget.adv_box.title() == "Advanced"
+    widget.adv_box.setChecked(True)
+    assert not widget.mask_min_on.isHidden() and widget.mask_min_on.isEnabled()
+    widget.mask_min_on.setChecked(True)
+    widget.adv_box.setChecked(False)  # folded, but the filter still works: the title says so
+    assert "filter on" in widget.adv_box.title() and widget.gather_config().mask.min_reflectance is not None
+    path = tmp_path / "mask.yaml"
+    widget.gather_config().save(path)
+    widget.mask_min_on.setChecked(False)
+    widget.load_settings(str(path))
+    assert widget.adv_box.isChecked() and widget.mask_min_on.isChecked()
