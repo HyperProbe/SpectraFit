@@ -67,7 +67,7 @@ def main():
     from qtpy.QtWidgets import QApplication
 
     from spectrafit.cli import main as cli
-    from spectrafit.napari_plugin.widget import SpectraFitWidget
+    from spectrafit.napari_plugin.widget import SpectraFitWidget, simplify_window
 
     work = Path(tempfile.mkdtemp())
     settings = args.settings
@@ -79,6 +79,7 @@ def main():
         note = args.credit
 
     viewer = napari.Viewer(title="SpectraFit")
+    simplify_window(viewer)
     w = SpectraFitWidget(viewer)
     viewer.window.add_dock_widget(w, name="SpectraFit", area="right")
     win = viewer.window._qt_window

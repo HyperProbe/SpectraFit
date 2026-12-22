@@ -105,9 +105,10 @@ def cmd_gui(args) -> int:
     except ImportError:
         print("The graphical interface needs napari. Install with:  pip install 'spectrafit[gui]'")
         return 1
-    from .napari_plugin.widget import SpectraFitWidget
+    from .napari_plugin.widget import SpectraFitWidget, simplify_window
 
     viewer = napari.Viewer(title="SpectraFit")
+    simplify_window(viewer)
     widget = SpectraFitWidget(viewer)
     viewer.window.add_dock_widget(widget, name="SpectraFit", area="right")
     if args.config:
