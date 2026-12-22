@@ -603,3 +603,27 @@ def test_automatic_scale_leaves_room_around_zero():
     np.testing.assert_allclose(_two_sided(-0.1, 0.28), (-0.1, 0.3))
     np.testing.assert_allclose(_two_sided(-0.0008, 0.0009), (-0.0008, 0.001))  # labels at 0 and 0.001
     assert _two_sided(0.0, 0.0)[0] < 0 < _two_sided(0.0, 0.0)[1]
+
+
+def test_side_by_side_redraws_once_and_shows_whole_maps(fitted_maps):
+    viewer, widget = fitted_maps
+    canvas = viewer.window._qt_viewer.canvas
+    built, original = [], canvas._init_or_update_grid
+    canvas._init_or_update_grid = lambda *a, **k: (built.append(viewer.grid.enabled), original(*a, **k))[1]
+    try:
+        viewer.camera.zoom = 3.21
+        before = (tuple(viewer.camera.center), viewer.camera.zoom)
+        widget.side_by_side.setChecked(True)
+        assert viewer.grid.enabled and sum(built) == 1  # not once per layer
+        maps = [la for la in viewer.layers if widget._map_key(la) is not None]
+        assert len(canvas.grid_cameras) >= len(maps) and all(la.visible for la in maps)
+        height, width = widget._map_layer("HbT").data.shape[-2:]
+        rows, cols = viewer.grid.actual_shape(viewer.layers)
+        panel_h, panel_w = np.array(canvas.size) / (rows, cols)
+        assert viewer.camera.zoom * height <= panel_h * 1.01 and viewer.camera.zoom * width <= panel_w * 1.01
+        widget.side_by_side.setChecked(False)
+        assert not viewer.grid.enabled
+        np.testing.assert_allclose(viewer.camera.center, before[0])
+        assert viewer.camera.zoom == pytest.approx(before[1])  # back to the zoom of the single view
+    finally:
+        del canvas._init_or_update_grid

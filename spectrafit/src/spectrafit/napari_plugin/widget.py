@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import traceback
+from contextlib import nullcontext
 from pathlib import Path
 from typing import List, Optional
 
@@ -1309,7 +1310,7 @@ class SpectraFitWidget(QWidget):
         mh = QHBoxLayout()
         mh.addWidget(QLabel("Maps (click a name to view it):"), 1)
         self.side_by_side = QCheckBox("side by side")
-        self.side_by_side.toggled.connect(lambda on: setattr(self.viewer.grid, "enabled", on))
+        self.side_by_side.toggled.connect(self._set_grid)
         mh.addWidget(self.side_by_side)
         lay.addLayout(mh)
         self.map_list = QListWidget()
@@ -1478,17 +1479,17 @@ class SpectraFitWidget(QWidget):
     def _map_layer(self, key):
         return next((layer for layer in self.viewer.layers if self._map_key(layer) == key), None)
 
-    def _update_map_label(self, *_):
+    def _update_map_label(self, *_, grid: Optional[bool] = None):
         """Write the name of the map on screen onto the image (top left) and into the status line."""
         overlay = self.viewer.text_overlay
-        grid = self.viewer.grid.enabled
+        grid = self.viewer.grid.enabled if grid is None else grid
         for layer in self.viewer.layers:
             if self._map_key(layer) is not None and hasattr(layer, "name_overlay"):
                 layer.name_overlay.visible = grid
                 layer.name_overlay.position = "top_left"
                 layer.name_overlay.color = "white"
                 layer.name_overlay.font_size = 8
-                self._size_colorbar(layer)
+                self._size_colorbar(layer, grid)
         if grid:
             overlay.visible = False
             if self.results is not None:
@@ -1532,6 +1533,24 @@ class SpectraFitWidget(QWidget):
             return  # just unticked: leave it removed
         self._focus_map(item.data(Qt.ItemDataRole.UserRole))
 
+    def _set_grid(self, on: bool):
+        """Side-by-side box. Napari rebuilds all panels whenever a layer is shown or hidden while its grid is on, which
+        took seconds with ten maps. So the layers are prepared first and the grid is switched on last (one rebuild)."""
+        if on and not self.viewer.grid.enabled:
+            with self._one_redraw():
+                self._show_all_maps()
+            self._grid_prepared = True
+        try:
+            self.viewer.grid.enabled = on  # calls _grid_changed
+        finally:
+            self._grid_prepared = False
+
+    def _one_redraw(self):
+        """Napari redraws once at the end instead of after every layer. Only while its grid is off: with the grid on,
+        a pause leaves panels without a camera. Older versions of napari cannot do this and are only slower."""
+        batch = getattr(self.viewer.layers, "batched_update", None)
+        return nullcontext() if batch is None or self.viewer.grid.enabled else batch()
+
     def _grid_changed(self, event):
         on = bool(event.value)
         self.side_by_side.blockSignals(True)
@@ -1541,18 +1560,28 @@ class SpectraFitWidget(QWidget):
 
     def _toggle_grid(self, on: bool):
         if on:
-            self._grid_visibility = {layer: layer.visible for layer in self.viewer.layers
-                                     if self._map_key(layer) is None}
-            for layer in self.viewer.layers:
-                layer.visible = self._map_key(layer) is not None
+            if not getattr(self, "_grid_prepared", False):  # switched on with napari's own button
+                self._show_all_maps()
+            self.viewer.reset_view()  # the whole map in every panel
         else:
-            for layer, visible in getattr(self, "_grid_visibility", {}).items():
-                if layer in self.viewer.layers:
-                    layer.visible = visible
-            key = self._map_key(self.viewer.layers.selection.active)
-            if key is not None:
-                self._focus_map(key)
-        self._update_map_label()
+            with self._one_redraw():
+                for layer, visible in getattr(self, "_grid_visibility", {}).items():
+                    if layer in self.viewer.layers:
+                        layer.visible = visible
+                key = self._map_key(self.viewer.layers.selection.active)
+                if key is not None:
+                    self._focus_map(key)
+            if getattr(self, "_single_view", None) is not None:  # back to the zoom from before
+                self.viewer.camera.center, self.viewer.camera.zoom = self._single_view
+            self._update_map_label()
+
+    def _show_all_maps(self):
+        """Show every map and hide the other layers, with the small labels and colour bars of the side-by-side view."""
+        self._single_view = (tuple(self.viewer.camera.center), self.viewer.camera.zoom)
+        self._grid_visibility = {layer: layer.visible for layer in self.viewer.layers if self._map_key(layer) is None}
+        for layer in self.viewer.layers:
+            layer.visible = self._map_key(layer) is not None
+        self._update_map_label(grid=True)
 
     def _on_layer_selected(self, event):
         """Keep the edited result map visible when selected from napari's layer list."""
@@ -1627,10 +1656,10 @@ class SpectraFitWidget(QWidget):
             bar.visible = True  # follows the layer: shown only while its map is shown
             self._size_colorbar(layer)
 
-    def _size_colorbar(self, layer):
+    def _size_colorbar(self, layer, grid: Optional[bool] = None):
         """Tall enough for several numbers; slimmer in the small panels of the side-by-side view."""
         if hasattr(layer, "colorbar"):
-            grid = self.viewer.grid.enabled
+            grid = self.viewer.grid.enabled if grid is None else grid
             layer.colorbar.size = (12, 130) if grid else (22, 240)
             layer.colorbar.font_size = 7 if grid else 10
 
