@@ -57,7 +57,7 @@ REMOVED_PATHLENGTH_MODES = ("delta_p1_pixelwise", "jacques_pixelwise",
                             "pixelwise_delta_p1_from_unitary", "pixelwise_jacques_from_unitary")
 REFERENCE_TYPES = ("none", "pixel", "roi", "file", "frame")
 REFERENCE_LABELS = {
-    "none": "None (absolute attenuation, δ-P1 reflectance model only)",
+    "none": "None (absolute, δ-P1 model only)",
     "pixel": "Single pixel",
     "roi": "Mean of a region",
     "file": "Spectrum from a file",

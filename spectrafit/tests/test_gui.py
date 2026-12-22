@@ -627,3 +627,37 @@ def test_side_by_side_redraws_once_and_shows_whole_maps(fitted_maps):
         assert viewer.camera.zoom == pytest.approx(before[1])  # back to the zoom of the single view
     finally:
         del canvas._init_or_update_grid
+
+
+def test_only_dp1_without_reference(fitted_maps):
+    from spectrafit.napari_plugin.widget import _set_combo_data
+    widget = fitted_maps[1]
+
+    def enabled():
+        return [widget.mode_combo.itemData(i) for i in range(widget.mode_combo.count())
+                if widget.mode_combo.model().item(i).isEnabled()]
+    _set_combo_data(widget.ref_type, "pixel")
+    _set_combo_data(widget.mode_combo, "fixed_b")
+    _set_combo_data(widget.ref_type, "none")
+    assert widget.mode_combo.currentData() == "delta_p1_reflectance" and enabled() == ["delta_p1_reflectance"]
+    widget.gather_config().validate()
+    _set_combo_data(widget.ref_type, "roi")  # the earlier model comes back
+    assert widget.mode_combo.currentData() == "fixed_b" and len(enabled()) == widget.mode_combo.count()
+    _set_combo_data(widget.mode_combo, "delta_p1_reflectance")
+    _set_combo_data(widget.ref_type, "none")
+    _set_combo_data(widget.ref_type, "pixel")  # δ-P1 was the user's own choice: it stays
+    assert widget.mode_combo.currentData() == "delta_p1_reflectance"
+
+
+def test_loaded_settings_do_not_bring_back_an_older_model(fitted_maps, tmp_path):
+    from spectrafit.napari_plugin.widget import _set_combo_data
+    widget = fitted_maps[1]
+    _set_combo_data(widget.ref_type, "none")
+    path = tmp_path / "absolute.yaml"
+    widget.gather_config().save(path)
+    _set_combo_data(widget.ref_type, "pixel")
+    _set_combo_data(widget.mode_combo, "fixed_b")
+    widget.load_settings(str(path))
+    assert widget.mode_combo.currentData() == "delta_p1_reflectance"
+    _set_combo_data(widget.ref_type, "pixel")
+    assert widget.mode_combo.currentData() == "delta_p1_reflectance"
