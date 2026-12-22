@@ -99,16 +99,8 @@ jobs:
           "$UV" pip install --quiet --python "$HOME/$PY/python" pytest pytest-qt "markdown==3.11"
           cd repo/spectrafit && "$HOME/$PY/python" -c "import spectrafit; print(spectrafit.__file__); assert 'site-packages' in spectrafit.__file__"
 
-      - name: Tests of the installed program
+      - name: Tests of the installed program, with its window
         working-directory: repo/spectrafit
-        run: '"$HOME/$PY/python" -m pytest -q -p no:cacheprovider tests --ignore=tests/test_gui.py'
-
-      - name: Tests of the window (Linux)
-        if: runner.os == 'Linux'
-        working-directory: repo/spectrafit
-        run: xvfb-run -a -s "-screen 0 1920x1200x24" "$HOME/$PY/python" -m pytest -q -p no:cacheprovider tests/test_gui.py
-
-      - name: Tests of the window (macOS)
-        if: runner.os == 'macOS'
-        working-directory: repo/spectrafit
-        run: '"$HOME/$PY/python" -m pytest -q -p no:cacheprovider tests/test_gui.py'
+        run: |
+          screen=(); if [ "$RUNNER_OS" = Linux ]; then screen=(xvfb-run -a -s "-screen 0 1920x1200x24"); fi
+          ${screen[@]+"${screen[@]}"} "$HOME/$PY/python" -m pytest -q -p no:cacheprovider tests
