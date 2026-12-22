@@ -42,7 +42,7 @@ model:
     a_steps: 3
     b_steps: 25
     grid_binning: 8             # extra subsampling during the grid search (speed)
-  a_max: 100.0                  # limits of a (empirical background in fixed_b/free_scattering, mu_s' in delta_p1_reflectance)
+  a_max: 100.0                  # limits of a (empirical scattering term in fixed_b/free_scattering, mu_s' in delta_p1_reflectance)
   b_max: 5.0                    # limits of the scattering power b
   scattering_scale: null        # factor s of the scattering term; empty = 1/(1-g) with pathlength.tissue.g (10 for g = 0.9)
   lambda0: 500.0                # reference wavelength of a·(λ/λ0)^-b, nm

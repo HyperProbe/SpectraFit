@@ -87,7 +87,7 @@ class Results:
             term = p.scattering_scale * beta[p.K] * p.power(bb)  # not multiplied by PL (absorption only)
             if p.mode == "free_scattering" and not p.absolute:
                 term = term - p.scattering_scale * p.a0 * p.power(p.b0)
-            comps["empirical background"] = term
+            comps["empirical scattering term"] = term
         if p.has_offset:
             comps["offset"] = np.full_like(y, beta[-1])
         return {"wavelengths": self.wavelengths, "measured": y, "fitted": fitted, "components": comps,
@@ -296,7 +296,7 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
                      if problem.has_offset else "Note: model.reference_offset is ignored by this model; it is available "
                      "for the δ-P1 reflectance and the linear scattering-slope models.")
     if m.mode in ("fixed_b", "free_scattering"):
-        notes.append("Note: a and b describe an empirical smooth background, not the tissue's scattering. Real scattering "
+        notes.append("Note: a and b belong to an empirical scattering term; they are not the tissue's μs′. Real scattering "
                      "changes also appear in the concentrations. For scattering use the δ-P1 reflectance model.")
     free = problem.free_mask()
     n_params = int(free.sum())
@@ -378,7 +378,7 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
     return results
 
 
-BACKGROUND = "empirical background, not tissue scattering"
+EMPIRICAL = "empirical term, not tissue scattering"
 """Map labels of a and b in the fixed_b and free_scattering models."""
 
 CONSTANT_PL_WARN_NM = 650.0
@@ -584,15 +584,15 @@ def _make_maps(problem: Problem, res, names, chroms, baselines, shape, mask, cfg
         put(c.name, res[c.name], f"{pre}{c.name} [{unit}]")
     if problem.mode == "fixed_b":
         if problem.absolute:
-            put("a", res["a"], f"a, {BACKGROUND}")
+            put("a", res["a"], f"a, {EMPIRICAL}")
         else:
-            put("delta_a", res["delta_a"], f"Δa, {BACKGROUND} (b = {problem.fixed_b:g})")
+            put("delta_a", res["delta_a"], f"Δa, {EMPIRICAL} (b = {problem.fixed_b:g})")
     elif problem.mode == "free_scattering":
-        put("a", res["a"], f"a, {BACKGROUND}")
-        put("b", res["b"], f"b, {BACKGROUND}")
+        put("a", res["a"], f"a, {EMPIRICAL}")
+        put("b", res["b"], f"b, {EMPIRICAL}")
         if not problem.absolute:
-            put("delta_a", res["a"] - problem.a0, f"Δa = a − a0, {BACKGROUND} (a0 = {problem.a0:.3g})")
-            put("delta_b", res["b"] - problem.b0, f"Δb = b − b0, {BACKGROUND} (b0 = {problem.b0:.3g})")
+            put("delta_a", res["a"] - problem.a0, f"Δa = a − a0, {EMPIRICAL} (a0 = {problem.a0:.3g})")
+            put("delta_b", res["b"] - problem.b0, f"Δb = b − b0, {EMPIRICAL} (b0 = {problem.b0:.3g})")
     elif problem.is_slope:
         put("b", problem.b0 + res["delta_b"], f"Scattering power b = b0 + Δb (reference tissue b0 = {problem.b0:.3g})")
         put("delta_b", res["delta_b"], "Δb (change of the scattering power, a held)")

@@ -156,7 +156,7 @@ def test_references_follow_the_axis_order(tmp_path, axes, shape, line):
     np.testing.assert_allclose(res_data(cfg).cube[0], R, rtol=1e-4)
 
 
-def test_empirical_scattering_is_labelled_as_background(tmp_path):
+def test_empirical_scattering_is_labelled_as_empirical(tmp_path):
     from spectrafit.synthetic import make_cube
 
     s = make_cube(shape=(6, 6), mode="free_scattering", a0=5)
@@ -168,7 +168,7 @@ def test_empirical_scattering_is_labelled_as_background(tmp_path):
         cfg.model.reference_scattering.method = "manual"
         res = run(cfg)
         assert all("not tissue scattering" in res.labels[k] for k in keys)
-        assert "empirical background" in res.pixel_fit(res_data(cfg), 0, 1, 1)["components"]
+        assert "empirical scattering term" in res.pixel_fit(res_data(cfg), 0, 1, 1)["components"]
 
 
 def test_example_is_recovered_with_its_settings(tmp_path):

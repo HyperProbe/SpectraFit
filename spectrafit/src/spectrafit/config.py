@@ -24,8 +24,8 @@ SLOPE_PATHLENGTH_MODES = ("delta_p1", "jacques")
 """Pathlengths of the linear scattering-slope model: its scattering term needs the PL and μa of the same tissue."""
 MODE_LABELS = {
     "no_scattering": "Linear, no scattering",
-    "fixed_b": "Linear, empirical background with fixed power b",
-    "free_scattering": "Empirical background, a and b free",
+    "fixed_b": "Linear, empirical scattering term with fixed b",
+    "free_scattering": "Empirical scattering term, a and b free",
     LINEAR_SLOPE_MODEL: "Linear, change of scattering slope b (small changes)",
     DELTA_P1_MODEL: "δ-P1 reflectance (pathlength per pixel)",
 }

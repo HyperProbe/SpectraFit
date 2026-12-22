@@ -100,8 +100,8 @@ The differential Beer–Lambert law fits *changes* relative to a reference spect
 | Model | Equation | Fitted per pixel |
 |---|---|---|
 | Linear, no scattering | ΔA = PL · M Δc | Δc |
-| Linear, empirical background with fixed b | ΔA = PL · M Δc + s · Δa · (λ/λ₀)^−b | Δc, Δa (b is fixed, the same for reference and pixels) |
-| Empirical background, a and b free | ΔA = PL · M Δc + s · [a (λ/λ₀)^−b − a₀ (λ/λ₀)^−b₀] | Δc, a ∈ [0, a_max], b ∈ [0, b_max] |
+| Linear, empirical scattering term with fixed b | ΔA = PL · M Δc + s · Δa · (λ/λ₀)^−b | Δc, Δa (b is fixed, the same for reference and pixels) |
+| Empirical scattering term, a and b free | ΔA = PL · M Δc + s · [a (λ/λ₀)^−b − a₀ (λ/λ₀)^−b₀] | Δc, a ∈ [0, a_max], b ∈ [0, b_max] |
 | Linear, slope b | ΔA = PL · M Δc + Δb · μa,ref · PL · ln(λ/λ₀), PL from the δ-P1 or Jacques model | Δc, Δb (μs′ at λ₀ is held) |
 | δ-P1 reflectance | ΔA = A(μa, μs′) − A(μa,ref, μs′,ref), with A = −ln R_d from the δ-P1 model (below) | Δc, b ∈ [0, b_max], and a unless it is held |
 
@@ -111,7 +111,7 @@ The differential Beer–Lambert law fits *changes* relative to a reference spect
 
 Without a reference only the δ-P1 reflectance model is available; it is applied to A = −ln R, with concentrations ≥ 0 and an optional constant offset G. Here M holds the absorption spectra (natural log, cm⁻¹ per concentration unit) and PL is the pathlength in cm. The scattering factor is s = 1/(1 − g), with the same anisotropy g as the tissue optics (default 0.9, so s = 10, as in the paper code), and λ₀ = 500 nm (both editable under *Advanced*; an s entered there overrides 1/(1 − g)).
 
-All models except δ-P1 reflectance are Beer–Lambert models: one pathlength curve is used for every pixel. In the first three the pathlength multiplies the absorption only, as in the modified Beer–Lambert law (A = PL · μa + G). **Their a and b are nuisance parameters, not the tissue's scattering:** they describe an empirical smooth background. In diffuse reflectance more scattering lowers the attenuation, with the spectral shape μa·PL rather than a power law, so real scattering changes also end up in the concentrations. The Beer–Lambert models need a reference, because the pathlength options give the differential pathlength ∂A/∂μa, which describes changes and not the absolute attenuation.
+All models except δ-P1 reflectance are Beer–Lambert models: one pathlength curve is used for every pixel. In the first three the pathlength multiplies the absorption only, as in the modified Beer–Lambert law (A = PL · μa + G). **Their a and b are nuisance parameters, not the tissue's scattering:** the formula a·(λ/λ₀)^−b is the usual one for μs′, but here it is added directly to the attenuation, which is only an approximation. In diffuse reflectance more scattering lowers the attenuation, with the spectral shape μa·PL rather than a power law, so real scattering changes also end up in the concentrations. The Beer–Lambert models need a reference, because the pathlength options give the differential pathlength ∂A/∂μa, which describes changes and not the absolute attenuation.
 
 In the *a and b free* model the reference's own scattering (a₀, b₀) is needed. It is either found by the same grid search as in the paper code (every grid point fits the whole subsampled image; the pair with the lowest mean error wins) or entered by hand. The default grid of 3 steps for a only tries a₀ = 0, 33.3 and 66.7; increase *a steps* for a finer search.
 
@@ -192,7 +192,7 @@ Each results folder contains:
 | `fit_info.json` | wavelengths used, reference, a₀/b₀, warnings, run time |
 | `pathlength_used.csv` | the pathlength curve (for the δ-P1 reflectance model: the mean over the fitted pixels) |
 
-Maps: one per chromophore (Δc, or c without reference); scattering (`a`, `b`, `delta_a`, `delta_b`; in the δ-P1 reflectance model a is μs′ at λ₀ in cm⁻¹; in the two empirical-background models they are not tissue scattering); `offset` (brightness) if fitted; derived `HbT`, `diffCCO` and `StO2`; `residual_rms` (fit quality); `se_*` (standard error of every fitted quantity, in the saved results only); and `flag` (0 ok, 1 a parameter at its limit, 2 not converged). Held parameters of the δ-P1 reflectance model have no standard error (NaN). In differential mode StO₂ is computed from the baseline plus the fitted changes, and its label says so; with a constant pathlength the label also gives the pathlength the changes assume (1 cm = unitary). Pixels that were not fitted are NaN.
+Maps: one per chromophore (Δc, or c without reference); scattering (`a`, `b`, `delta_a`, `delta_b`; in the δ-P1 reflectance model a is μs′ at λ₀ in cm⁻¹; in the two models with an empirical scattering term they are not tissue scattering); `offset` (brightness) if fitted; derived `HbT`, `diffCCO` and `StO2`; `residual_rms` (fit quality); `se_*` (standard error of every fitted quantity, in the saved results only); and `flag` (0 ok, 1 a parameter at its limit, 2 not converged). Held parameters of the δ-P1 reflectance model have no standard error (NaN). In differential mode StO₂ is computed from the baseline plus the fitted changes, and its label says so; with a constant pathlength the label also gives the pathlength the changes assume (1 cm = unitary). Pixels that were not fitted are NaN.
 
 ---
 
