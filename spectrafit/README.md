@@ -87,7 +87,7 @@ The differential Beer–Lambert law fits *changes* relative to a reference spect
 * **Mean of a region:** draw a polygon; its mean spectrum is the reference.
 * **Spectrum from a file:** two columns, wavelength (nm) and reflectance.
 * **Earlier frame (time series):** every pixel is compared with itself in the chosen frame(s), e.g. a baseline before a stimulus.
-* **No reference:** the absolute attenuation −ln R is fitted instead, with concentrations constrained to be ≥ 0 and a constant offset. Only available with the δ-P1 reflectance model (tab 3): the Beer–Lambert models describe changes relative to a reference.
+* **No reference:** the absolute attenuation −ln R is fitted instead, with concentrations constrained to be ≥ 0 and a constant offset. Only available with the δ-P1 reflectance model, which is then selected in tab 3 with the other models greyed out: the Beer–Lambert models describe changes relative to a reference. Your earlier model comes back when you choose a reference again.
 
 *Plot reference spectrum* shows what will be used.
 

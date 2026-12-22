@@ -649,7 +649,8 @@ class SpectraFitWidget(QWidget):
         form.addRow("Reference", self.ref_type)
         lay.addLayout(form)
         lay.addWidget(_hint("With a reference, changes ΔA = −ln(R/R_ref) are fitted (differential Beer–Lambert law). "
-                            "Without, the absolute attenuation −ln R is fitted with concentrations ≥ 0."))
+                            "Without, the absolute attenuation −ln R is fitted with concentrations ≥ 0; only the δ-P1 "
+                            "reflectance model can do this, so it is selected in tab 3."))
 
         self.ref_pixel_box = QGroupBox("Reference pixel")
         pl = QFormLayout(self.ref_pixel_box)
@@ -1995,6 +1996,7 @@ class SpectraFitWidget(QWidget):
         self.exclude_edit.setText(", ".join(f"{a:g}-{b:g}" for a, b in cfg.spectral.exclude))
         m = cfg.model
         _set_combo_data(self.mode_combo, m.mode)
+        self._mode_with_reference = None  # the model comes from the file, not from an earlier choice
         self.fixed_b.setValue(m.fixed_b)
         rs = m.reference_scattering
         _set_combo_data(self.refscat_method, rs.method)
@@ -2208,12 +2210,31 @@ class SpectraFitWidget(QWidget):
         worker.start()
 
     # ======================================================================== misc
+    def _limit_models(self, absolute: bool):
+        """Without a reference only the δ-P1 reflectance model applies: select it and grey out the others. The model
+        chosen before comes back with a reference, unless another choice was made since."""
+        items = self.mode_combo.model()
+        for i in range(self.mode_combo.count()):
+            blocked = absolute and self.mode_combo.itemData(i) != DELTA_P1_MODEL
+            items.item(i).setEnabled(not blocked)
+            items.item(i).setToolTip("Needs a reference (tab 2): this model describes changes, not the absolute "
+                                     "attenuation." if blocked else "")
+        mode = self.mode_combo.currentData()
+        if absolute and mode != DELTA_P1_MODEL:
+            self._mode_with_reference = mode
+            _set_combo_data(self.mode_combo, DELTA_P1_MODEL)
+        elif not absolute:
+            earlier, self._mode_with_reference = getattr(self, "_mode_with_reference", None), None
+            if earlier is not None:
+                _set_combo_data(self.mode_combo, earlier)
+
     def _update_visibility(self, *_):
         raw = self.kind_combo.currentData() == "raw"
         self.white_row.setEnabled(raw)
         self.dark_row.setEnabled(raw)
         self.wl_row.setVisible(self.wl_mode.currentData() == "startstep")
         t = self.ref_type.currentData()
+        self._limit_models(t == "none")
         self.ref_pixel_box.setVisible(t == "pixel")
         self.ref_roi_box.setVisible(t == "roi")
         self.ref_file_box.setVisible(t == "file")
@@ -2254,13 +2275,8 @@ class SpectraFitWidget(QWidget):
                             "and μs′ = a(λ/λ0)^−b. Non-linear; each pixel gets its own pathlength. The reference is "
                             "taken as baseline tissue (baselines in tab 4, tissue optics below).",
         }
-        if t != "none":
-            extra = ""
-        elif dp1_model:
-            extra = "  No reference: absolute A = −ln R, concentrations ≥ 0."
-        else:
-            extra = ("  ⚠ Not available without a reference: this model needs a reference (tab 2). "
-                     "Without one, use the δ-P1 reflectance model.")
+        extra = "" if t != "none" else ("  No reference (tab 2): absolute A = −ln R, concentrations ≥ 0. The other "
+                                        "models describe changes and need a reference.")
         self.model_hint.setText(hints[mode] + extra)
         pm = self.pl_mode.currentData()
         self.pl_box.setTitle("Tissue optics (the pathlength follows from the model)" if dp1_model else "Optical pathlength")
