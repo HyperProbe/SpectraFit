@@ -64,6 +64,23 @@ def _combo(items, data=None) -> QComboBox:
     return c
 
 
+def simplify_window(viewer) -> None:
+    """Hide napari controls that SpectraFit does not need: the Python console button, the 2D/3D button, the
+    shortcut hints ("use <2> for transform") and the activity button. Only for SpectraFit's own window, not when it
+    runs as a plugin in someone's napari. These are private parts of napari, so a missing one is skipped."""
+    for path in ("_qt_viewer.viewerButtons.consoleButton", "_qt_viewer.viewerButtons.ndisplayButton",
+                 "_status_bar._activity_item"):
+        part = viewer.window
+        for name in path.split("."):
+            part = getattr(part, name, None)
+        if part is not None:
+            part.hide()
+    bar = getattr(viewer.window, "_status_bar", None)
+    if hasattr(bar, "setHelpText"):  # napari shows the hint again with every new text, so keep it empty instead
+        bar.setHelpText("")
+        bar.setHelpText = lambda text: None
+
+
 def _compact_combo(c: QComboBox) -> None:
     """Let a dropdown shrink with the panel (instead of forcing the panel as wide as its longest option),
     while the opened list stays wide enough to show every option in full."""

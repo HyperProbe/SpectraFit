@@ -556,3 +556,28 @@ def test_model_tab_fits_the_panel_width(qtbot):
         assert max(starts) - min(starts) < 60
     finally:
         viewer.close()
+
+
+def test_unneeded_napari_controls_stay_hidden(qtbot):
+    from qtpy.QtWidgets import QApplication
+
+    from spectrafit.napari_plugin.widget import simplify_window
+
+    viewer = napari.Viewer(show=False)
+    try:
+        simplify_window(viewer)
+        viewer.window._qt_window.show()
+        layer = viewer.add_image(np.zeros((5, 5)))
+        viewer.add_points(np.zeros((1, 2)))  # changing the layer changes the hint text and buttons
+        viewer.layers.selection.active = layer
+        viewer.window._qt_window.resize(1300, 800)
+        for _ in range(8):
+            QApplication.processEvents()
+        buttons, bar = viewer.window._qt_viewer.viewerButtons, viewer.window._status_bar
+        for part in (buttons.consoleButton, buttons.ndisplayButton, bar._activity_item):
+            assert not part.isVisible()
+        assert viewer.help and bar._help.text() == ""  # napari has a hint for this layer, but it is not shown
+        assert buttons.resetViewButton.isVisible() and buttons.gridViewButton.isVisible()  # the useful ones stay
+        assert bar.isVisible()  # with the value under the mouse
+    finally:
+        viewer.close()
