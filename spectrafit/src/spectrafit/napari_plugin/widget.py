@@ -2169,10 +2169,8 @@ class SpectraFitWidget(QWidget):
         self.grid_bin_label.setVisible(grid)
         hints = {
             "no_scattering": "ΔA = PL · M Δc. Fast and linear; ignores scattering changes.",
-            "fixed_b": "ΔA = PL · M Δc + s·Δa·(λ/λ0)^−b with b fixed: only Δa is fitted. Linear and fast. "
-                       "Δa describes an empirical smooth background, not the tissue's scattering.",
-            "free_scattering": "ΔA = PL · M Δc + s·[a(λ/λ0)^−b − a0(λ/λ0)^−b0]: a and b are fitted per pixel. "
-                               "They describe an empirical smooth background, not the tissue's scattering.",
+            "fixed_b": "ΔA = PL · M Δc + s·Δa·(λ/λ0)^−b with b fixed: only Δa is fitted. Linear and fast.",
+            "free_scattering": "ΔA = PL · M Δc + s·[a(λ/λ0)^−b − a0(λ/λ0)^−b0]: a and b are fitted per pixel.",
             LINEAR_SLOPE_MODEL: "ΔA = PL · M Δc + Δb·μa·PL·ln(λ/λ0): the δ-P1 reflectance model for small changes, with "
                                 "μs′ held at λ0 and the scattering slope b fitted. Linear and fast; choose the δ-P1 "
                                 "pathlength below. Not for blood-rich pixels (vessels).",

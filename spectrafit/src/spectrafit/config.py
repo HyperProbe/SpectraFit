@@ -25,9 +25,9 @@ SLOPE_PATHLENGTH_MODES = ("delta_p1", "jacques")
 MODE_LABELS = {
     "no_scattering": "Linear, no scattering",
     "fixed_b": "Linear, empirical background with fixed power b",
-    "free_scattering": "Empirical background, a and b free (as in the paper code)",
+    "free_scattering": "Empirical background, a and b free",
     LINEAR_SLOPE_MODEL: "Linear, change of scattering slope b (small changes)",
-    DELTA_P1_MODEL: "δ-P1 reflectance (physical, pathlength per pixel)",
+    DELTA_P1_MODEL: "δ-P1 reflectance (pathlength per pixel)",
 }
 
 PATHLENGTH_MODES = (
