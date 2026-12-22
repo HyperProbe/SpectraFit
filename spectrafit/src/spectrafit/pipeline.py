@@ -80,12 +80,14 @@ class Results:
         comps = {}
         for k, n in enumerate(self.chromophores):
             comps[n] = PL * self.M[:, k] * beta[k]
-        if p.has_scatter:
+        if p.is_slope:
+            comps["scattering"] = p.design(PL)[:, p.K] * beta[p.K]
+        elif p.has_scatter:
             bb = p.fixed_b if p.mode == "fixed_b" else b
             term = p.scattering_scale * beta[p.K] * p.power(bb)  # not multiplied by PL (absorption only)
             if p.mode == "free_scattering" and not p.absolute:
                 term = term - p.scattering_scale * p.a0 * p.power(p.b0)
-            comps["scattering"] = term
+            comps["empirical background"] = term
         if p.has_offset:
             comps["offset"] = np.full_like(y, beta[-1])
         return {"wavelengths": self.wavelengths, "measured": y, "fitted": fitted, "components": comps,
@@ -276,16 +278,26 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
     m = cfg.model
     problem = Problem(wavelengths=wl, M=M, names=names, mode=m.mode, absolute=absolute,
                       offset=m.absolute_offset, scattering_scale=cfg.scattering_scale(), lambda0=m.lambda0,
-                      a_max=m.a_max, b_max=m.b_max, fixed_b=m.fixed_b)
+                      a_max=m.a_max, b_max=m.b_max, fixed_b=m.fixed_b,
+                      reference_offset=m.reference_offset, offset_max=m.offset_max)
     dp1_model = m.mode == DELTA_P1_MODEL
     if dp1_model:
         notes += _setup_delta_p1(problem, cfg, names, baselines)
+    elif problem.is_slope:
+        notes += _setup_linear_slope(problem, cfg, names, baselines)
     elif problem.has_scatter and m.scattering_scale:
         g_s = 1.0 - 1.0 / problem.scattering_scale
         if abs(g_s - cfg.pathlength.tissue.g) > 1e-3:
             notes.append(f"Note: the scattering factor is set to {problem.scattering_scale:g} (model.scattering_scale), "
                          f"i.e. 1/(1 − g) with g = {g_s:.3g}, while the tissue anisotropy is g = "
                          f"{cfg.pathlength.tissue.g:g}. Leave model.scattering_scale empty to use one anisotropy.")
+    if not absolute and m.reference_offset:
+        notes.append(f"A constant offset G (brightness relative to the reference, |G| ≤ {m.offset_max:g}) is fitted per pixel."
+                     if problem.has_offset else "Note: model.reference_offset is ignored by this model; it is available "
+                     "for the δ-P1 reflectance and the linear scattering-slope models.")
+    if m.mode in ("fixed_b", "free_scattering"):
+        notes.append("Note: a and b describe an empirical smooth background, not the tissue's scattering. Real scattering "
+                     "changes also appear in the concentrations. For scattering use the δ-P1 reflectance model.")
     free = problem.free_mask()
     n_params = int(free.sum())
     if wl.size <= n_params:
@@ -297,7 +309,7 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
     else:
         beta = np.ones((1, len(problem.linear_names())))
         J = problem.jacobian(beta, np.ones_like(wl), 1.0 if m.mode == "free_scattering" else None)
-        J = J[0] if J.ndim == 3 else J
+        J = (J[0] if J.ndim == 3 else J)[:, free]
     J = J / np.maximum(np.linalg.norm(J, axis=0), 1e-30)
     if np.linalg.matrix_rank(J) < n_params:
         raise ValueError("The selected spectra and model are rank deficient in this wavelength range. "
@@ -313,7 +325,7 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
             f"Warning: a constant pathlength ({cfg.pathlength.constant:g} cm) is used down to {wl.min():g} nm. In tissue "
             f"the pathlength varies strongly with wavelength below about {CONSTANT_PL_WARN_NM:g} nm (in gray matter "
             "about 0.1 cm at 550 nm and 1.4 cm at 700 nm), so a constant can mix up the chromophores, not only "
-            "scale them. Consider a wavelength-dependent pathlength (gray-matter table, δ-P1 or Jacques model), "
+            "scale them. Consider a wavelength-dependent pathlength (δ-P1 model, Jacques model or gray-matter table), "
             "or a near-infrared fit range, where the pathlength is nearly flat (≈1.4 cm from 700 to 900 nm in gray matter).")
     grid_info = None
     s = cfg.solver
@@ -365,6 +377,9 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
                       a0=problem.a0, b0=problem.b0, collinearity=coll, notes=notes, grid=grid_info)
     return results
 
+
+BACKGROUND = "empirical background, not tissue scattering"
+"""Map labels of a and b in the fixed_b and free_scattering models."""
 
 CONSTANT_PL_WARN_NM = 650.0
 """A constant pathlength triggers a warning when the fit range reaches below this wavelength (nm)."""
@@ -436,6 +451,37 @@ def _typical_errors(res, chroms) -> str:
             "are in the saved results (se_…); their maps look like the fit residual map, scaled.")
 
 
+def _held_mask(m, names) -> np.ndarray:
+    """(K,) bool: the chromophores of model.held_chromophores."""
+    held_names, unknown = match_names(m.held_chromophores, names)
+    if unknown:
+        raise ValueError(f"Chromophores to hold at their baseline must be among the selected ones "
+                         f"({', '.join(names)}); not selected: {', '.join(unknown)}.")
+    return np.array([n in held_names for n in names], bool)
+
+
+def _setup_linear_slope(problem: Problem, cfg: Config, names, baselines) -> List[str]:
+    """Reference tissue of the linear scattering-slope model; returns notes for the run."""
+    m, t = cfg.model, cfg.pathlength.tissue
+    if np.any(baselines < 0):
+        bad = ", ".join(n for n, v in zip(names, baselines) if v < 0)
+        raise ValueError(f"The linear scattering-slope model needs baseline concentrations ≥ 0 (negative: {bad}).")
+    tissue_mu_a(problem.M, baselines)  # the reference tissue must absorb at every wavelength
+    if not (0.0 <= t.b <= m.b_max):
+        raise ValueError(f"The tissue scattering power b = {t.b:g} is outside 0 to b max = {m.b_max:g}.")
+    problem.baselines, problem.b0 = np.asarray(baselines, float), float(t.b)
+    problem.a0 = float(t.a * (m.lambda0 / 500.0) ** (-t.b))
+    problem.held = _held_mask(m, names)
+    notes = [f"Linear scattering-slope model: μs′ at {m.lambda0:g} nm is assumed equal in every pixel and only the slope b "
+             "changes; a real change of μs′ there appears as a change of all concentrations. Valid for small changes: "
+             "for blood-rich pixels (vessels) use the δ-P1 reflectance model.",
+             f"The reference is taken as baseline tissue: the baseline concentrations and μs′ = "
+             f"{t.a:g}·(λ/500 nm)^−{t.b:g} cm⁻¹."]
+    if problem.held.any():
+        notes.append("Held at baseline: " + ", ".join(n for n, h in zip(names, problem.held) if h) + ".")
+    return notes
+
+
 def _setup_delta_p1(problem: Problem, cfg: Config, names, baselines) -> List[str]:
     """Reference tissue, anchor and tissue constants of the δ-P1 reflectance model; returns notes for the run."""
     m, t = cfg.model, cfg.pathlength.tissue
@@ -443,11 +489,7 @@ def _setup_delta_p1(problem: Problem, cfg: Config, names, baselines) -> List[str
         bad = ", ".join(n for n, v in zip(names, baselines) if v < 0)
         raise ValueError(f"The δ-P1 reflectance model needs baseline concentrations ≥ 0 (negative: {bad}).")
     tissue_mu_a(problem.M, baselines)  # the reference tissue must absorb at every wavelength
-    held_names, unknown = match_names(m.held_chromophores, names)
-    if unknown:
-        raise ValueError(f"Chromophores to hold at their baseline must be among the selected ones "
-                         f"({', '.join(names)}); not selected: {', '.join(unknown)}.")
-    held = np.array([n in held_names for n in names], bool)
+    held = _held_mask(m, names)
     if not m.fix_scattering_amplitude and not np.any(held & (baselines > 0)):
         raise ValueError("The δ-P1 reflectance model needs an anchor for the absolute scale: hold the scattering "
                          "amplitude a fixed, or hold a chromophore with a baseline above 0 (e.g. water, with a fit "
@@ -475,7 +517,7 @@ def _setup_delta_p1(problem: Problem, cfg: Config, names, baselines) -> List[str
     if not problem.absolute:
         notes.append(f"The reference is taken as baseline tissue: the baseline concentrations and μs′ = "
                      f"{t.a:g}·(λ/500 nm)^−{t.b:g} cm⁻¹ (g = {t.g:g}, n = {t.n:g}).")
-    if cfg.pathlength.mode != "constant":
+    if cfg.pathlength.mode not in ("constant", "delta_p1"):
         notes.append("The pathlength setting is not used: the δ-P1 model gives each pixel its own pathlength.")
     return notes
 
@@ -542,15 +584,18 @@ def _make_maps(problem: Problem, res, names, chroms, baselines, shape, mask, cfg
         put(c.name, res[c.name], f"{pre}{c.name} [{unit}]")
     if problem.mode == "fixed_b":
         if problem.absolute:
-            put("a", res["a"], "Scattering amplitude a")
+            put("a", res["a"], f"a, {BACKGROUND}")
         else:
-            put("delta_a", res["delta_a"], f"Δa (scattering amplitude change, b = {problem.fixed_b:g})")
+            put("delta_a", res["delta_a"], f"Δa, {BACKGROUND} (b = {problem.fixed_b:g})")
     elif problem.mode == "free_scattering":
-        put("a", res["a"], "Scattering amplitude a")
-        put("b", res["b"], "Scattering power b")
+        put("a", res["a"], f"a, {BACKGROUND}")
+        put("b", res["b"], f"b, {BACKGROUND}")
         if not problem.absolute:
-            put("delta_a", res["a"] - problem.a0, f"Δa = a − a0 (a0 = {problem.a0:.3g})")
-            put("delta_b", res["b"] - problem.b0, f"Δb = b − b0 (b0 = {problem.b0:.3g})")
+            put("delta_a", res["a"] - problem.a0, f"Δa = a − a0, {BACKGROUND} (a0 = {problem.a0:.3g})")
+            put("delta_b", res["b"] - problem.b0, f"Δb = b − b0, {BACKGROUND} (b0 = {problem.b0:.3g})")
+    elif problem.is_slope:
+        put("b", problem.b0 + res["delta_b"], f"Scattering power b = b0 + Δb (reference tissue b0 = {problem.b0:.3g})")
+        put("delta_b", res["delta_b"], "Δb (change of the scattering power, a held)")
     elif problem.is_dp1:
         lam0 = problem.lambda0
         put("a", res["a"], f"μs′ at {lam0:g} nm, a [cm⁻¹]" + (" (held fixed)" if problem.fix_a else ""))
@@ -560,7 +605,8 @@ def _make_maps(problem: Problem, res, names, chroms, baselines, shape, mask, cfg
                 put("delta_a", res["a"] - problem.a0, f"Δa = a − a0 (reference tissue a0 = {problem.a0:.3g} cm⁻¹)")
             put("delta_b", res["b"] - problem.b0, f"Δb = b − b0 (reference tissue b0 = {problem.b0:.3g})")
     if problem.has_offset:
-        put("offset", res["offset"], "Offset G")
+        put("offset", res["offset"],
+            "Offset G" if problem.absolute else "Offset G (brightness relative to the reference)")
 
     # derived maps
     if "HbO2" in names and "HHb" in names:

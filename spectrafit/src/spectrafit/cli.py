@@ -62,8 +62,11 @@ def cmd_example(args) -> int:
 
     folder = Path(args.folder)
     folder.mkdir(parents=True, exist_ok=True)
-    # simulated tissue with blood vessels; a0 lies on the default grid-search grid, so the fit reproduces the truth
-    sim = make_cube(shape=(160, 160), mode="free_scattering", a0=100 / 3, b0=1.2, noise=0.001, seed=3,
+    # simulated tissue with blood vessels, uneven brightness and the default tissue optics (same model as the default fit)
+    from .config import DELTA_P1_MODEL, TissueSettings
+
+    t = TissueSettings()
+    sim = make_cube(shape=(160, 160), mode=DELTA_P1_MODEL, a0=t.a, b0=t.b, noise=0.001, seed=3,
                     realistic=True, pattern="tissue")
     ref_r, ref_c = (int(v) for v in sim["reference_pixel"])
     write_mat(folder / "example_cube.mat", sim["cube"], sim["wavelengths"])

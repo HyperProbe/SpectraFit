@@ -404,7 +404,7 @@ def _resolve_wavelengths(settings: DataSettings, mat: MatFile, variables, shape)
     )
 
 
-def _reference_array(spec: Optional[str], mat: MatFile, axes: str, n_bands: int) -> Optional[np.ndarray]:
+def _reference_array(spec: Optional[str], mat: MatFile, axes: str, n_bands: int, H: int, W: int) -> Optional[np.ndarray]:
     """White/dark reference as an array broadcastable to (H, W, B) — shape (h, w, B) with h, w ∈ {1, H}/{1, W}."""
     if not spec:
         return None
@@ -427,8 +427,15 @@ def _reference_array(spec: Optional[str], mat: MatFile, axes: str, n_bands: int)
     if arr.ndim == 2:  # (W, B) line or (1, B)
         return arr.reshape(1, arr.shape[0], -1)
     if arr.ndim == 3:
-        # keep cube order H, W according to the main cube's axes
-        return arr
+        # MATLAB references are stored like the cube, so with columns first (W before H) swap them to (H, W);
+        # ENVI files are always read as (H, W). If only the other order fits the image, use that one.
+        def fits(a):
+            return a.shape[0] in (1, H) and a.shape[1] in (1, W)
+
+        swapped = np.swapaxes(arr, 0, 1)
+        columns_first = axes.index("W") < axes.index("H") and not is_envi(spec)
+        first, second = (swapped, arr) if columns_first else (arr, swapped)
+        return second if fits(second) and not fits(first) else first
     return arr.reshape(-1, arr.shape[-2], arr.shape[-1])[:1]
 
 
@@ -491,8 +498,8 @@ def load_data(settings: DataSettings, progress: Progress = None) -> Hyperspectra
         nB = len(wavelengths)
         white = dark = None
         if not settings.is_reflectance:
-            white = _reference_array(settings.white_reference, mat, axes, nB)
-            dark = _reference_array(settings.dark_reference, mat, axes, nB)
+            white = _reference_array(settings.white_reference, mat, axes, nB, H, W)
+            dark = _reference_array(settings.dark_reference, mat, axes, nB, H, W)
             if white is None:
                 raise ValueError("Raw data needs a white reference (variable name or .mat file).")
 

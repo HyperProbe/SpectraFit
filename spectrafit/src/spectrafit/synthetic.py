@@ -8,7 +8,14 @@ from typing import Dict, Optional, Sequence
 import numpy as np
 
 from .chromophores import ChromophoreLibrary
+from . import dp1
+from .config import DELTA_P1_MODEL, TissueSettings
 from .io import HYPERPROBE_DEFAULT_WAVELENGTHS
+
+
+DP1_BLOOD_SCALE = 57.0
+"""mode='delta_p1_reflectance': the tissue pattern's haemoglobin changes times this, so that vessels hold about 0.3 mM
+(four times the baseline) more haemoglobin than the tissue."""
 
 
 def _blob(shape, rng, n=3) -> np.ndarray:
@@ -115,6 +122,9 @@ def make_cube(shape=(64, 64), wavelengths: Optional[np.ndarray] = None,
     if pattern == "tissue":  # gentle scattering changes: vessels, not scattering, should dominate the image
         amp_a, amp_b, amp_da = 0.01, 0.001, 0.01
     base = np.array([c.baseline for c in chroms])
+    dp1_model = mode == DELTA_P1_MODEL
+    if dp1_model and (pattern != "tissue" or absolute):
+        raise ValueError("mode='delta_p1_reflectance' is only available for differential cubes with pattern='tissue'")
     ref = (0, 0)
     if pattern == "tissue":
         if absolute:
@@ -130,6 +140,8 @@ def make_cube(shape=(64, 64), wavelengths: Optional[np.ndarray] = None,
     for k, c in enumerate(chroms):
         if pattern == "tissue":
             v = fields[c.name] - fields[c.name][ref]
+            if dp1_model and c.name in ("HbO2", "HHb"):
+                v = v * DP1_BLOOD_SCALE
             truth[c.name] = np.stack([v * (1 + 0.1 * t) for t in range(T)])
             continue
         pat = np.stack([_blob(shape, rng) * (1 + 0.5 * t) for t in range(T)])
@@ -153,6 +165,11 @@ def make_cube(shape=(64, 64), wavelengths: Optional[np.ndarray] = None,
         if not absolute:
             truth["a"][(slice(None),) + ref] = a0
             truth["b"][(slice(None),) + ref] = b0
+    elif dp1_model:  # μs′ at λ0 is the same everywhere; the slope b and the brightness vary
+        truth["b"] = b0 + 0.1 * np.stack([_blob(shape, rng) for _ in range(T)])
+        truth["b"] -= truth["b"][(slice(None),) + ref][:, None, None] - b0
+        truth["offset"] = 0.03 * np.stack([_blob(shape, rng) for _ in range(T)])
+        truth["offset"] -= truth["offset"][(slice(None),) + ref][:, None, None]
     if not absolute:
         for k in truth:
             if k not in ("a", "b", "reference_pixel"):
@@ -168,8 +185,19 @@ def make_cube(shape=(64, 64), wavelengths: Optional[np.ndarray] = None,
             scat = scat - scattering_scale * a0 * r ** (-b0)
     else:
         scat = 0.0
-    A = PL * absorb + scat  # the pathlength multiplies absorption only, as in spectrafit.model
-    if absolute:
+    if dp1_model:
+        t = TissueSettings()
+        k_n = dp1.carp_boundary_factor(t.n)
+        A_ref = dp1.attenuation(M @ base, a0 * r ** (-b0), t.g, k_n)
+        mus = a0 * r[None, None, None, :] ** (-truth["b"][..., None])
+        A = dp1.attenuation((absorb + M @ base).reshape(-1, wl.size), mus.reshape(-1, wl.size), t.g, k_n)
+        A = A.reshape(absorb.shape)
+        truth["reference_spectrum"] = np.exp(-A_ref)
+        R = np.exp(-(A + truth["offset"][..., None]))
+    A = A if dp1_model else PL * absorb + scat  # the pathlength multiplies absorption only, as in spectrafit.model
+    if dp1_model:
+        pass
+    elif absolute:
         truth["offset"] = offset + 0.05 * np.stack([_blob(shape, rng) for _ in range(T)])
         A = A + truth["offset"][..., None]
         R = np.exp(-A)

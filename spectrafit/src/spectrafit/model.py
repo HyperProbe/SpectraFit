@@ -6,8 +6,16 @@ Differential (a reference spectrum is given), y = ΔA = −ln(R / R_ref):
     fixed_b          ΔA = PL · M Δc + s · Δa · (λ/λ0)^−b                 b fixed, Δa fitted
     free_scattering  ΔA = PL · M Δc + s · [a (λ/λ0)^−b − a0 (λ/λ0)^−b0]  a ∈ [0, a_max], b ∈ [0, b_max]
 
-The pathlength multiplies absorption only. The scattering term is an empirical approximation of the
-attenuation caused by scattering (the G term of the modified Beer–Lambert law, A = PL·μa + G), so it
+    linear_scattering_slope
+                     ΔA = PL · M Δc + Δb · μa,ref · PL · ln(λ/λ0) [+ G]
+
+The last one is the δ-P1 (or Jacques) reflectance model below for small changes. In those models A depends on
+μa/μs′ only, so ∂A/∂ln μs′ = −μa ∂A/∂μa = −μa·PL, and with μs′ = a (λ/λ0)^−b and a held,
+Δln μs′ = −Δb ln(λ/λ0). (a cannot be fitted: its column −PL·M·c_baseline is a mix of the chromophore columns.)
+
+In 'fixed_b' and 'free_scattering' the pathlength multiplies absorption only. The scattering term is an empirical approximation of the
+attenuation caused by scattering (it is not the tissue's scattering: in diffuse reflectance more scattering lowers
+the attenuation, with the spectral shape μa·PL; read a and b as nuisance parameters; the G term of the modified Beer–Lambert law, A = PL·μa + G), so it
 is not multiplied by PL. s is the scattering scale factor (10 in the research code).
 Units: M in cm⁻¹ per concentration unit, PL in cm.
 
@@ -19,13 +27,16 @@ supports absolute Beer–Lambert fits for internal tests.
 δ-P1 reflectance model (mode 'delta_p1_reflectance'), non-linear, no pathlength input:
 
     absolute      A  = A_δP1(μa, μs′) + G
-    differential  ΔA = A_δP1(μa, μs′) − A_δP1(μa,ref, μs′,ref)
+    differential  ΔA = A_δP1(μa, μs′) − A_δP1(μa,ref, μs′,ref) [+ G]
 
 with μa = M (c_baseline + Δc) (differential) or M c (absolute), μs′ = a (λ/λ0)^−b, and the
 reference tissue μa,ref = M c_baseline, μs′,ref = a0 (λ/λ0)^−b0. A_δP1 = −ln R_d is the δ-P1
 diffuse reflectance (spectrafit.dp1). Its derivative ∂A/∂μa is each pixel's own pathlength.
 Absolute concentrations are kept ≥ 0. A_δP1 depends only on μs′/μa, so the absolute scale
 needs an anchor: a held at a0, or chromophores held at their baseline.
+
+[+ G]: optional offset with a reference (reference_offset), limited to ±offset_max. Lighting, tissue height
+and tilt multiply R by one factor at all wavelengths, which adds the same constant to ΔA everywhere.
 """
 
 from __future__ import annotations
@@ -36,7 +47,7 @@ from typing import Callable, Dict, List, Optional
 import numpy as np
 
 from . import dp1
-from .config import DELTA_P1_MODEL
+from .config import DELTA_P1_MODEL, LINEAR_SLOPE_MODEL, REFERENCE_OFFSET_MODES
 from .solvers import solve_box
 
 Progress = Optional[Callable[[float, str], None]]
@@ -61,6 +72,10 @@ class Problem:
     mode: str
     absolute: bool
     offset: bool = True
+    """Absolute fits: include the offset G (unlimited)."""
+    reference_offset: bool = False
+    """Fits with a reference (δ-P1 reflectance and linear scattering-slope models): include G, |G| ≤ offset_max."""
+    offset_max: float = 0.1
     scattering_scale: float = 10.0
     lambda0: float = 500.0
     a_max: float = 100.0
@@ -70,7 +85,7 @@ class Problem:
     b0: float = 0.0
     """Scattering of the reference: free_scattering (grid search or manual), and in the δ-P1 model the
     reference tissue's μs′ = a0 (λ/λ0)^−b0, which is also every pixel's starting point."""
-    # δ-P1 reflectance model only
+    # δ-P1 reflectance model; the linear scattering-slope model uses baselines and held too
     g: float = 0.9
     """Anisotropy of the tissue (the same g gives the default scattering_scale 1/(1 − g) = 10)."""
     boundary_k: float = 2.6987
@@ -92,6 +107,10 @@ class Problem:
         return self.mode == DELTA_P1_MODEL
 
     @property
+    def is_slope(self) -> bool:
+        return self.mode == LINEAR_SLOPE_MODEL
+
+    @property
     def fits_b(self) -> bool:
         """The scattering power b is a fitted (non-linear) parameter, stored after the linear ones."""
         return self.mode in ("free_scattering", DELTA_P1_MODEL)
@@ -102,25 +121,34 @@ class Problem:
 
     @property
     def has_offset(self) -> bool:
-        return self.absolute and self.offset
+        if self.absolute:
+            return self.offset
+        return self.reference_offset and self.mode in REFERENCE_OFFSET_MODES
+
+    def _offset_limit(self) -> float:
+        return np.inf if self.absolute else float(self.offset_max)
 
     def linear_names(self) -> List[str]:
         """Names of the parameters stored before b (in the δ-P1 model they are not linear, but stored alike)."""
         names = list(self.names)
-        if self.has_scatter:
+        if self.is_slope:
+            names.append("delta_b")
+        elif self.has_scatter:
             names.append("delta_a" if (self.mode == "fixed_b" and not self.absolute) else "a")
         if self.has_offset:
             names.append("offset")
         return names
 
     def free_mask(self) -> np.ndarray:
-        """Which parameters (linear ones, then b if fitted) are actually fitted. Only the δ-P1 model holds some fixed."""
+        """Which parameters (linear ones, then b if fitted) are actually fitted. The δ-P1 and slope models can hold some."""
         n = len(self.linear_names()) + int(self.fits_b)
         free = np.ones(n, bool)
         if self.is_dp1:
             if self.held is not None:
                 free[: self.K] = ~np.asarray(self.held, bool)
             free[self.K] = not self.fix_a
+        elif self.is_slope and self.held is not None:
+            free[: self.K] = ~np.asarray(self.held, bool)
         return free
 
     def bounds(self):
@@ -129,12 +157,15 @@ class Problem:
             lo = list(np.zeros(K) if self.absolute else -np.asarray(self.baselines, float)) + [DP1_A_MIN]
             hi = [np.inf] * K + [self.a_max]
             if self.has_offset:
-                lo.append(-np.inf)
-                hi.append(np.inf)
+                lo.append(-self._offset_limit())
+                hi.append(self._offset_limit())
             return np.array(lo, float), np.array(hi, float)
         lo = [0.0 if self.absolute else -np.inf] * K
         hi = [np.inf] * K
-        if self.has_scatter:
+        if self.is_slope:  # b = b0 + Δb stays in [0, b_max]
+            lo.append(-self.b0)
+            hi.append(self.b_max - self.b0)
+        elif self.has_scatter:
             if self.mode == "fixed_b" and not self.absolute:
                 lo.append(-np.inf)
                 hi.append(np.inf)
@@ -142,8 +173,8 @@ class Problem:
                 lo.append(0.0)
                 hi.append(self.a_max)
         if self.has_offset:
-            lo.append(-np.inf)
-            hi.append(np.inf)
+            lo.append(-self._offset_limit())
+            hi.append(self._offset_limit())
         return np.array(lo), np.array(hi)
 
     # ------------------------------------------------------------ design
@@ -164,7 +195,11 @@ class Problem:
             cols.append(PLx[:, :, None] * self.M[None])
         else:
             cols.append(PLx[:, None] * self.M)
-        if self.has_scatter:
+        if self.is_slope:
+            mu_a = self.M @ np.asarray(self.baselines, float)
+            e = PLx * mu_a * np.log(self.wavelengths / self.lambda0)
+            cols.append(e[..., None])
+        elif self.has_scatter:
             bb = self.fixed_b if self.mode == "fixed_b" else b
             p = self.power(bb)
             e = self.scattering_scale * p  # not multiplied by PL: the pathlength applies to absorption only
@@ -177,7 +212,10 @@ class Problem:
         if per_pixel:
             n = max(c.shape[0] for c in cols)
             cols = [np.broadcast_to(c, (n,) + c.shape[1:]) for c in cols]
-        return np.concatenate(cols, axis=-1)
+        X = np.concatenate(cols, axis=-1)
+        if self.is_slope:
+            X[..., ~self.free_mask()] = 0.0  # held chromophores: Δc = 0
+        return X
 
     def target(self, y: np.ndarray, PL: np.ndarray) -> np.ndarray:
         """Move the known reference scattering term to the measurement side (free mode, differential)."""
@@ -372,7 +410,12 @@ def fit_block(problem: Problem, yk: np.ndarray, PLk: np.ndarray, method: str, b_
     else:
         yt = problem.target(yk, PLk)
         X = problem.design(PLk)
-        bk, conv, ab = solve_box(X, yt, lo, hi)
+        free = problem.free_mask()
+        if free.all():
+            bk, conv, ab = solve_box(X, yt, lo, hi)
+        else:  # held chromophores stay at Δc = 0
+            bk, ab = np.zeros((yk.shape[0], free.size)), np.zeros((yk.shape[0], free.size), bool)
+            bk[:, free], conv, ab[:, free] = solve_box(X[..., free], yt, lo[free], hi[free])
         res = {"beta": bk, "converged": conv, "at_bound": ab, "b": None}
     bk, bk_b = res["beta"], res["b"]
     at_bound = res["at_bound"]
@@ -388,7 +431,7 @@ def fit_block(problem: Problem, yk: np.ndarray, PLk: np.ndarray, method: str, b_
 
 def _standard_errors(problem: Problem, beta, PL, b, rss) -> np.ndarray:
     """Standard errors from the Jacobian at the solution, σ² (JᵀJ)⁻¹ with σ² = RSS/(W − fitted parameters).
-    Parameters that are held fixed (δ-P1 model) have zero Jacobian columns and get NaN."""
+    Parameters that are held fixed have zero Jacobian columns and get NaN."""
     J = problem.jacobian(beta, PL, b)
     n, W = beta.shape[0], problem.wavelengths.size
     Pp = J.shape[-1]
@@ -534,24 +577,29 @@ def _fit_exact(problem: Problem, y, PL, lo, hi, progress):
     x0 = np.zeros(len(lo_all))
     if problem.absolute:
         x0[: problem.K] = 1e-6
-    if problem.has_scatter and not (problem.mode == "fixed_b" and not problem.absolute):
+    if problem.has_scatter and not problem.is_slope and not (problem.mode == "fixed_b" and not problem.absolute):
         x0[problem.K] = min(max(problem.a0, 0.0), problem.a_max)
     if free:
         x0[-1] = min(max(problem.b0, 0.0), problem.b_max)
+    fi = np.flatnonzero(problem.free_mask())  # held chromophores (linear scattering-slope model) stay at 0
     beta = np.zeros((n, P))
     bvals = np.zeros(n) if free else None
     conv = np.zeros(n, bool)
     for i in range(n):
         PLi = PL[i] if PL.ndim == 2 else PL
 
-        def resid(x, i=i, PLi=PLi):
+        def resid(z, i=i, PLi=PLi):
+            x = x0.copy()
+            x[fi] = z
             bb = x[-1] if free else None
             return problem.predict(x[None, :P], PLi, bb) [0] - y[i]
 
-        r = least_squares(resid, x0, bounds=(lo_all, hi_all))
-        beta[i] = r.x[:P]
+        r = least_squares(resid, x0[fi], bounds=(lo_all[fi], hi_all[fi]))
+        x = x0.copy()
+        x[fi] = r.x
+        beta[i] = x[:P]
         if free:
-            bvals[i] = r.x[-1]
+            bvals[i] = x[-1]
         conv[i] = r.success
         if progress and i % 50 == 0:
             progress(i / n, f"Exact fit, pixel {i + 1}/{n}")
@@ -570,7 +618,7 @@ def _dp1_bounds_all(problem: Problem, lo, hi):
 def _dp1_initial(problem: Problem, y: np.ndarray) -> np.ndarray:
     """Starting point: the reference tissue; without a reference the offset starts at the mean misfit."""
     x = problem.dp1_start(y.shape[0])
-    if problem.has_offset:
+    if problem.has_offset and problem.absolute:
         P = x.shape[1] - 1
         f0 = problem.dp1_evaluate(x[:, :P], x[:, P], jacobian=False)[0]
         x[:, P - 1] = np.mean(y - f0, axis=1)

@@ -23,8 +23,9 @@ from ..chromophores import (UNIT_DESCRIPTIONS, Chromophore, ChromophoreLibrary, 
                             collinearity_report, common_range, detection_limits, match_names, read_chromophore_file,
                             user_dir, write_chromophore_file)
 from .. import dp1
-from ..config import (DELTA_P1_MODEL, MODE_LABELS, PATHLENGTH_LABELS, PATHLENGTH_MODES, REFERENCE_LABELS,
-                      REFERENCE_TYPES, Config, PathlengthSettings, TissueSettings)
+from ..config import (DELTA_P1_MODEL, LINEAR_SLOPE_MODEL, MODE_LABELS, PATHLENGTH_LABELS, PATHLENGTH_MODES,
+                      REFERENCE_LABELS, REFERENCE_OFFSET_MODES, REFERENCE_TYPES, Config, ModelSettings,
+                      PathlengthSettings, TissueSettings)
 from ..io import inspect_file, read_spectrum_file, resolve_files
 from ..paths import find_guide
 from ..pathlength import JACQUES_TISSUES, global_pathlength
@@ -891,12 +892,22 @@ class SpectraFitWidget(QWidget):
                 cols = [M[:, [k for k, n in enumerate(names) if n not in held]]]
         fitted = [n for n in names if n not in held]  # order of the chromophore columns
         b = self.fixed_b.value() if mode == "fixed_b" else (self.b0.value() if hasattr(self, "b0") else 1.0)
-        if mode not in ("no_scattering", DELTA_P1_MODEL):
+        if mode == LINEAR_SLOPE_MODEL and hasattr(self, "t_a"):
+            held = set(match_names(_parse_names(self.dp1_held.text()), names)[0])
+            _, overrides = self._selected_chromophores()
+            mu_a = M @ np.array([overrides.get(n, c.baseline) for n, c in zip(names, chroms)], float)
+            X = cols[0]  # PL·M (M alone while the pathlength cannot be computed)
+            slope = (np.ones_like(wl) if pl_missing else PL) * mu_a * np.log(wl / lam0)
+            cols = [X[:, [k for k, n in enumerate(names) if n not in held]], slope[:, None]]
+        elif mode not in ("no_scattering", DELTA_P1_MODEL):
             S = (wl / lam0) ** (-b)
             cols.append(S[:, None])
             if mode == "free_scattering":
                 cols.append((-S * np.log(wl / lam0))[:, None])
         if self.ref_type.currentData() == "none" and getattr(self, "abs_offset", None) and self.abs_offset.isChecked():
+            cols.append(np.ones((wl.size, 1)))
+        elif (self.ref_type.currentData() != "none" and mode in REFERENCE_OFFSET_MODES
+              and hasattr(self, "ref_offset") and self.ref_offset.isChecked()):
             cols.append(np.ones((wl.size, 1)))
         lim = detection_limits(np.hstack(cols))
         self.chrom_table.blockSignals(True)
@@ -1000,7 +1011,7 @@ class SpectraFitWidget(QWidget):
         self.exclude_edit.setPlaceholderText("e.g. 600-610, 700-705")
         f1.addRow("Leave out (nm)", self.exclude_edit)
         self.mode_combo = _combo([MODE_LABELS[m] for m in MODE_LABELS], list(MODE_LABELS))
-        _set_combo_data(self.mode_combo, "free_scattering")
+        _set_combo_data(self.mode_combo, ModelSettings().mode)
         self.mode_combo.currentIndexChanged.connect(self._update_visibility)
         self.mode_combo.currentIndexChanged.connect(self._update_chromophore_plot)
         f1.addRow("Model", self.mode_combo)
@@ -1027,6 +1038,14 @@ class SpectraFitWidget(QWidget):
                                    "barely determine them; or water as the scale anchor instead of a, with a fit "
                                    "range up to ~970 nm (untick the box above).")
         f1.addRow("", self.dp1_held_hint)
+        self.ref_offset = QCheckBox("fit a constant offset G, up to ±")
+        self.ref_offset.setToolTip("Brightness of each pixel relative to the reference (uneven light, tissue height or "
+                                   "tilt). It shifts ΔA equally at every wavelength; without G it leaks into the "
+                                   "chromophores, above all CCO. 0.1 is about 10 % brightness.")
+        self.ref_offset.setChecked(ModelSettings().reference_offset)
+        self.offset_max = _dspin(0.001, 10, 0.1, 0.01, 3)
+        self.ref_offset.toggled.connect(self._update_chromophore_plot)
+        f1.addRow(self.ref_offset, self.offset_max)
         lay.addLayout(f1)
         self.model_hint = _hint("")
         lay.addWidget(self.model_hint)
@@ -1053,6 +1072,7 @@ class SpectraFitWidget(QWidget):
         self.pl_box = pbox
         pf = QFormLayout(pbox)
         self.pl_mode = _combo([PATHLENGTH_LABELS[m] for m in PATHLENGTH_MODES], list(PATHLENGTH_MODES))
+        _set_combo_data(self.pl_mode, PathlengthSettings().mode)
         self.pl_mode.currentIndexChanged.connect(self._update_visibility)
         pf.addRow(self.pl_mode)
         self.pl_const = _dspin(1e-4, 1e3, 1.0, 0.1, 4, " cm")
@@ -1347,7 +1367,9 @@ class SpectraFitWidget(QWidget):
         # standard-error maps are saved but not listed: they all show the fit residual's pattern, scaled
         order = results.chromophores + [k for k in results.maps
                                         if k not in results.chromophores and not k.startswith("se_")]
-        default = set(MAIN_MAPS) | ({"HbO2", "HHb"} if "HbT" not in results.maps else set())
+        main = [k for k in MAIN_MAPS if not (k in ("b", "delta_a")
+                                             and results.problem.mode in ("fixed_b", "free_scattering"))]
+        default = set(main) | ({"HbO2", "HHb"} if "HbT" not in results.maps else set())
         if len(results.chromophores) <= 3:
             default |= set(results.chromophores)
         for k in order:
@@ -1807,6 +1829,8 @@ class SpectraFitWidget(QWidget):
         m.scattering_scale = None if abs(s - s_g) <= 1e-4 * max(1.0, s_g) else s
         m.lambda0 = self.lambda0.value()
         m.absolute_offset = self.abs_offset.isChecked()
+        m.reference_offset = self.ref_offset.isChecked()
+        m.offset_max = self.offset_max.value()
         m.fix_scattering_amplitude = self.dp1_fix_a.isChecked()
         m.held_chromophores = _parse_names(self.dp1_held.text())
 
@@ -1897,6 +1921,8 @@ class SpectraFitWidget(QWidget):
         self.b_max.setValue(m.b_max)
         self.lambda0.setValue(m.lambda0)
         self.abs_offset.setChecked(m.absolute_offset)
+        self.ref_offset.setChecked(m.reference_offset)
+        self.offset_max.setValue(m.offset_max)
         self.dp1_fix_a.setChecked(m.fix_scattering_amplitude)
         self.dp1_held.setText(", ".join(m.held_chromophores))
         p = cfg.pathlength
@@ -2119,8 +2145,12 @@ class SpectraFitWidget(QWidget):
         dp1_model = mode == DELTA_P1_MODEL
         self.fixed_b.setVisible(mode == "fixed_b")
         self.fixed_b_label.setVisible(mode == "fixed_b")
-        for wdg in (self.dp1_fix_a, self.dp1_anchor_label, self.dp1_held, self.dp1_held_label, self.dp1_held_hint):
+        for wdg in (self.dp1_fix_a, self.dp1_anchor_label):
             wdg.setVisible(dp1_model)
+        for wdg in (self.dp1_held, self.dp1_held_label, self.dp1_held_hint):
+            wdg.setVisible(dp1_model or mode == LINEAR_SLOPE_MODEL)
+        for wdg in (self.ref_offset, self.offset_max):
+            wdg.setVisible(mode in REFERENCE_OFFSET_MODES and t != "none")
         self.refscat_box.setVisible(mode == "free_scattering" and t != "none")
         grid = self.refscat_method.currentData() == "grid"
         self.a0_row.setVisible(not grid)
@@ -2129,10 +2159,13 @@ class SpectraFitWidget(QWidget):
         self.grid_bin_label.setVisible(grid)
         hints = {
             "no_scattering": "ΔA = PL · M Δc. Fast and linear; ignores scattering changes.",
-            "fixed_b": "ΔA = PL · M Δc + s·Δa·(λ/λ0)^−b with b fixed: only the scattering amplitude change Δa is fitted "
-                       "(an empirical scattering term; the pathlength applies to absorption only). Linear and fast.",
-            "free_scattering": "ΔA = PL · M Δc + s·[a(λ/λ0)^−b − a0(λ/λ0)^−b0]: scattering amplitude a and power b are "
-                               "fitted per pixel (an empirical scattering term; the pathlength applies to absorption only).",
+            "fixed_b": "ΔA = PL · M Δc + s·Δa·(λ/λ0)^−b with b fixed: only Δa is fitted. Linear and fast. "
+                       "Δa describes an empirical smooth background, not the tissue's scattering.",
+            "free_scattering": "ΔA = PL · M Δc + s·[a(λ/λ0)^−b − a0(λ/λ0)^−b0]: a and b are fitted per pixel. "
+                               "They describe an empirical smooth background, not the tissue's scattering.",
+            LINEAR_SLOPE_MODEL: "ΔA = PL · M Δc + Δb·μa·PL·ln(λ/λ0): the δ-P1 reflectance model for small changes, with "
+                                "μs′ held at λ0 and the scattering slope b fitted. Linear and fast; choose the δ-P1 "
+                                "pathlength below. Not for blood-rich pixels (vessels).",
             DELTA_P1_MODEL: "ΔA = A(μa, μs′) − A(reference): the δ-P1 diffuse reflectance of each pixel, with μa = Σ c·spectrum "
                             "and μs′ = a(λ/λ0)^−b. Non-linear; each pixel gets its own pathlength. The reference is "
                             "taken as baseline tissue (baselines in tab 4, tissue optics below).",
@@ -2159,7 +2192,8 @@ class SpectraFitWidget(QWidget):
         self.jacques_label.setVisible(jac)
         pl_hints = {
             "constant": "The same pathlength at every wavelength (1 cm = unitary pathlength).",
-            "gray_matter_table": "Measured gray-matter pathlength curve (450–950 nm).",
+            "gray_matter_table": "Simulated (Monte Carlo) gray-matter curve, 450–950 nm, for about 85 % oxygen saturation "
+                                 "and g = 0.85. It does not follow your baselines; the δ-P1 model does.",
             "table_file": "Your own curve: two columns, wavelength (nm) and pathlength (cm).",
             "delta_p1": "From baseline tissue optics: μa = Σ baseline·spectrum, μs′ = a(λ/500)^−b.",
             "jacques": "From baseline tissue optics with the Jacques model (μa and μs′ as for δ-P1). Each parameter set "
