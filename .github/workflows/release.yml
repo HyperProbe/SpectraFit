@@ -64,6 +64,8 @@ jobs:
   draft:
     name: Create the draft release
     needs: [check, windows, app]
+    # also when "app" did not succeed: the first step decides, see there
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.windows.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write  # to create the draft
@@ -73,6 +75,27 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+
+      # GitHub sometimes has no free Mac with an Apple chip and gives up after 15 minutes. Only then is that test
+      # optional; a test that ran and failed always stops the release.
+      - name: macOS and Linux tests passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          jobs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+                 --jq '.jobs[] | [.name, (.conclusion // "none"), (if (.runner_name // "") == "" then "never started" else "started" end)] | join("|")')
+          for os in ubuntu-24.04 macos-15-intel macos-15; do
+            result=$(grep -F "Install and test ($os)|" <<< "$jobs" | cut -d'|' -f2- || true)
+            echo "$os: ${result:-not found}"
+            case "$os|$result" in
+              *"|success|"*) ;;
+              "macos-15|cancelled|never started")
+                echo "::warning::Not tested on a Mac with an Apple chip: GitHub had no free machine."
+                echo "**Not tested on a Mac with an Apple chip** (GitHub had no free machine). Use *Re-run failed jobs* to try again, or try the app on such a Mac before publishing." >> "$GITHUB_STEP_SUMMARY" ;;
+              *) echo "::error::The test on $os did not pass."; exit 1 ;;
+            esac
+          done
 
       - name: Create or update the draft
         env:
