@@ -119,7 +119,7 @@ In the *a and b free* model the reference's own scattering (a₀, b₀) is neede
 
 * **Reference.** With a reference, the reference is taken to be baseline tissue: the baseline concentrations of tab 4 and the tissue μs′ = a (λ/500)^−b. This holds for every kind of reference, also for an earlier frame (each pixel's reference frame is assumed to be baseline tissue). Concentration changes are limited so that baseline + Δc stays ≥ 0; a chromophore with baseline 0 can therefore only increase. Without a reference, A = −ln R is fitted with the optional offset G, which absorbs the overall calibration scale.
 * **Absolute scale.** Diffuse reflectance depends only on the ratio μs′/μa: doubling every absorption and the scattering gives the same spectrum. The model therefore needs one anchor. By default the scattering amplitude a is held at the tissue value (*hold μs′ amplitude a*), so concentrations and pathlengths are as accurate as that assumed μs′; StO₂ and other ratios do not depend on it. Alternatively, untick it and *hold at baseline* a chromophore whose absorption shows in the fit range, typically water with a range up to 970–1000 nm; then a is fitted too. In the visible, water absorbs too little to fix the scale, and the run notes warn when it is poorly determined.
-* **Validity.** The model assumes homogeneous tissue thicker than the light penetrates, and no specular reflection (exclude highlights with *Pixels to fit*). It is least accurate where absorption is strongest relative to scattering, at the haemoglobin peaks near 540–580 nm.
+* **Validity.** The model assumes homogeneous tissue thicker than the light penetrates, and no specular reflection (exclude highlights with *Advanced → Pixels to fit*). It is least accurate where absorption is strongest relative to scattering, at the haemoglobin peaks near 540–580 nm.
 
 **Optical pathlength** (Beer–Lambert models; with the δ-P1 reflectance model this box becomes *Tissue optics*):
 
@@ -133,9 +133,9 @@ In the *a and b free* model the reference's own scattering (a₀, b₀) is neede
 
 All options work with any chromophore set, including new chromophores. For the model-based ones every chromophore contributes its baseline to μa; unknown baselines can stay 0. Each of them gives one curve, used for every pixel; for a pathlength per pixel, use the δ-P1 reflectance model. *Plot pathlength* shows the curve that will be used. For the δ-P1 reflectance model it shows the curve of the baseline tissue before a fit, and afterwards the curves of the reference pixel and the inspected pixel.
 
-**Pixels to fit:** skip pixels that are too dark (background) or too bright (specular highlights), or fit only inside polygons you draw.
+**Pixels to fit** (under *Advanced*): skip pixels that are too dark (background) or too bright (specular highlights), or fit only inside polygons you draw.
 
-**Advanced:** limits of a and b, the scattering factor and λ₀, the absolute-mode offset (δ-P1 reflectance model without a reference), the solver, and the iteration limit of the δ-P1 reflectance model. *Fast* fits the whole image at once. *Exact* fits pixel by pixel with scipy, exactly like the paper code: slow, meant for checking small regions.
+**Advanced** (tick to open): *Pixels to fit*, limits of a and b, the scattering factor and λ₀, the absolute-mode offset (δ-P1 reflectance model without a reference), the solver, and the iteration limit of the δ-P1 reflectance model. *Fast* fits the whole image at once. *Exact* fits pixel by pixel with scipy, exactly like the paper code: slow, meant for checking small regions.
 
 ### Tab 4 · Chromophores
 

@@ -1154,9 +1154,9 @@ class SpectraFitWidget(QWidget):
 
         mbox = QGroupBox("Pixels to fit")
         mf = QFormLayout(mbox)
-        self.mask_min_on = QCheckBox("skip pixels with mean reflectance below")
+        self.mask_min_on = QCheckBox("skip mean reflectance below")
         self.mask_min = _dspin(0, 10, 0.02, 0.01, 4)
-        self.mask_max_on = QCheckBox("skip pixels with mean reflectance above")
+        self.mask_max_on = QCheckBox("skip mean reflectance above")
         self.mask_max = _dspin(0, 10, 0.95, 0.01, 4)
         mf.addRow(self.mask_min_on, self.mask_min)
         mf.addRow(self.mask_max_on, self.mask_max)
@@ -1165,12 +1165,12 @@ class SpectraFitWidget(QWidget):
         b_fr.clicked.connect(lambda: (self._start_shape_layer("Fit region", "add_polygon", "lime"),
                                       self.mask_poly_on.setChecked(True)))
         mf.addRow(self.mask_poly_on, b_fr)
-        lay.addWidget(mbox)
 
         self.adv_box = QGroupBox("Advanced")
         self.adv_box.setCheckable(True)
         self.adv_box.setChecked(False)
         af = QFormLayout(self.adv_box)
+        af.addRow(mbox)
         self.a_max = _dspin(0.001, 1e5, 100, 1, 3)
         self.b_max = _dspin(0.1, 20, 5, 0.1, 3)
         af.addRow(self._pair("a max", self.a_max, "b max", self.b_max))
@@ -1194,9 +1194,19 @@ class SpectraFitWidget(QWidget):
         for child in self.adv_box.findChildren(QWidget):
             child.setVisible(False)
         self.adv_box.toggled.connect(lambda on: [c.setVisible(on) for c in self.adv_box.findChildren(QWidget)])
+        for part in (self.adv_box, *self._mask_boxes()):
+            part.toggled.connect(self._update_advanced_title)
         lay.addWidget(self.adv_box)
         lay.addStretch(1)
         return w
+
+    def _mask_boxes(self):
+        return self.mask_min_on, self.mask_max_on, self.mask_poly_on
+
+    def _update_advanced_title(self, *_):
+        """The pixel filters keep working while the section is folded, so the title says when one is on."""
+        hidden = not self.adv_box.isChecked() and any(box.isChecked() for box in self._mask_boxes())
+        self.adv_box.setTitle("Advanced (pixel filter on)" if hidden else "Advanced")
 
     @staticmethod
     def _pair(l1, w1, l2, w2) -> QWidget:
@@ -2036,6 +2046,8 @@ class SpectraFitWidget(QWidget):
             self.mask_max.setValue(mk.max_reflectance)
         self._mask_polys_original = mk.polygons
         self.mask_poly_on.setChecked(bool(mk.polygons))
+        if any(box.isChecked() for box in self._mask_boxes()):
+            self.adv_box.setChecked(True)  # show the pixel filters that the file switches on
         if cfg.output.folder:
             self.out_edit.setText(cfg.output.folder)
         for k, cb in self.fmt.items():
