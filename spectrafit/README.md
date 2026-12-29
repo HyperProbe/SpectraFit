@@ -4,7 +4,7 @@ SpectraFit turns hyperspectral images into maps of chromophore concentrations (o
 
 ![SpectraFit after fitting the simulated example](docs/screenshot.png)
 
-_SpectraFit after fitting the simulated example (`spectrafit example`, section 4). **1** The five tabs with all settings, used from left to right. **2** The image with the chosen map, here the change in total haemoglobin (ΔHbT); the cyan cross is the reference pixel, the small square the inspected pixel. **3** The Fit inspector: measured and fitted attenuation of the inspected pixel, with the contribution of each chromophore. **4** The result maps: click a name to show it._
+_SpectraFit after fitting a simulated example. **1** The five tabs with all settings, used from left to right. **2** The image with the chosen map, here the change in total haemoglobin (ΔHbT); the cyan cross is the reference pixel, the small square the inspected pixel. **3** The Fit inspector: measured and fitted attenuation of the inspected pixel, with the contribution of each chromophore. **4** The result maps: click a name to show it._
 
 ---
 
