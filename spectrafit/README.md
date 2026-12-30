@@ -2,9 +2,9 @@
 
 SpectraFit turns hyperspectral images into maps of chromophore concentrations (oxy- and deoxyhaemoglobin, cytochrome-c-oxidase, water, fat, and any absorber you add) using the modified Beer–Lambert law, or a physical model of diffuse reflectance (δ-P1) that gives every pixel its own optical pathlength. It has a graphical interface built on the [napari](https://napari.org) image viewer, and every analysis is saved as a small settings file so it can be repeated exactly.
 
-![SpectraFit after fitting the simulated example](docs/screenshot.png)
+![The SpectraFit window](docs/screenshot.png)
 
-_SpectraFit after fitting a simulated example. **1** The five tabs with all settings, used from left to right. **2** The image with the chosen map, here the change in total haemoglobin (ΔHbT); the cyan cross is the reference pixel, the small square the inspected pixel. **3** The Fit inspector: measured and fitted attenuation of the inspected pixel, with the contribution of each chromophore. **4** The result maps: click a name to show it._
+_The SpectraFit window after a fit (the picture shows simulated data). **1** The five tabs with all settings, used from left to right. **2** The image with the chosen map, here the change in total haemoglobin (ΔHbT); the cyan cross is the reference pixel, the small square the inspected pixel. **3** The Fit inspector: measured and fitted attenuation of the inspected pixel, with the contribution of each chromophore. **4** The result maps: click a name to show it._
 
 ---
 
@@ -19,7 +19,7 @@ _SpectraFit after fitting a simulated example. **1** The five tabs with all sett
 It takes a few minutes and needs an internet connection. Everything goes into `~/.spectrafit` in your home folder; nothing else on the computer is changed. Afterwards you have:
 
 * **macOS:** a `SpectraFit.command` file on your Desktop. Double-click it. A Terminal window opens alongside the program; leave it open, it shows messages.
-* **Linux:** *SpectraFit* in your applications menu (and on the Desktop).
+* **Linux:** *SpectraFit* in your applications menu (and on the Desktop). If the installer says that libraries for the window are missing, install them with the command it shows (on Ubuntu mainly `libxcb-cursor0`). The log is `~/.spectrafit/logs/spectrafit.log`.
 * The `spectrafit` command in the Terminal (if `~/.local/bin` is on your PATH).
 
 To remove it: `bash uninstall.sh` in the same folder.
@@ -69,13 +69,14 @@ The panel on the right has five tabs, used in order (the **User guide** button a
 | Cube variable | Detected automatically (`Ref_hyper` is preferred, as written by the HyperProbe system). |
 | Axis order | Detected automatically. H = rows, W = columns, B = bands, T = time, in MATLAB order. |
 | Wavelengths | Read from a variable in the file when present. Otherwise 385–1015 nm / 5 nm is assumed for 127 bands, or enter the first wavelength and step. |
-| Values are | *Reflectance* if already calibrated; *Raw counts* to calibrate with white and dark references: R = (raw − dark)/(white − dark). References can be variables in the same file, other `.mat` files or ENVI files; a single line or a single spectrum is fine. For ENVI data with `whiteReference`/`darkReference` files next to it (HELICOID), *Raw counts* and both references are filled in automatically. |
+| Values are | *Reflectance* if already calibrated; *Raw counts* to calibrate with white and dark references: R = (raw − dark)/(white − dark). References can be variables in the same file, other `.mat` files or ENVI files, with the same size as the image; a single line or a single spectrum is fine. For ENVI data with `whiteReference`/`darkReference` files next to it (HELICOID), *Raw counts* and both references are filled in automatically. |
+| Time frames | Only for a time series: which frames to load, e.g. `0-49`, or `0-49:2` for every second one. Frames are counted from 0 as in the recording, everywhere in the program and in the results. |
 | Binning | Averages n×n pixels while reading. 4 turns a 2048×2048 image into 512×512: 16× faster and less noisy. |
 | Crop | Click *Draw…*, drag a rectangle on the image, then *Crop to drawn rectangle*. *Undo crop* goes back to the whole image. |
 
 Then press **Load data**. A colour preview appears; the full reflectance cube is the hidden layer *SpectraFit: reflectance* (move the band slider below the image).
 
-**Analysing the next image.** Choose the new file and press **Load data**. Everything that belonged to the previous image is cleared: its fit results and maps, the crop, the reference pixel or region, the fit region, and white/dark references that were filled in automatically. All other settings (model, chromophores, wavelength range, binning, output folder, processor cores) are kept, so the same analysis can be repeated. Choose the reference for the new image in tab 2. If you press *Run fit* without doing so, the program asks whether to reuse the reference pixel of the previous image. Reloading the *same* image, for example with other binning, keeps its crop and reference.
+**Analysing the next image.** Choose the new file and press **Load data**. Everything that belonged to the previous image is cleared: its fit results and maps, the crop, the reference pixel or region, the fit region, and white/dark references that were filled in automatically. All other settings (model, chromophores, wavelength range, binning, output folder, processor cores) are kept, so the same analysis can be repeated. Choose the reference for the new image in tab 2. If you press *Run fit* without doing so, the program asks whether to reuse the reference pixel of the previous image (for the first image it opens tab 2). Reloading the *same* image, for example with other binning, keeps its crop and reference.
 
 ### Tab 2 · Reference
 
@@ -83,7 +84,7 @@ The differential Beer–Lambert law fits *changes* relative to a reference spect
 
 * **Single pixel:** click *Pick on image*, then click the pixel.
 * **Mean of a region:** draw a polygon; its mean spectrum is the reference.
-* **Spectrum from a file:** two columns, wavelength (nm) and reflectance.
+* **Spectrum from a file:** two columns, wavelength (nm) and reflectance, with decimal points or decimal commas (see *Adding a new chromophore*).
 * **Earlier frame (time series):** every pixel is compared with itself in the chosen frame(s), e.g. a baseline before a stimulus.
 * **No reference:** the absolute attenuation −ln R is fitted instead, with concentrations constrained to be ≥ 0 and a constant offset. Only available with the δ-P1 reflectance model, which is then selected in tab 3 with the other models greyed out: the Beer–Lambert models describe changes relative to a reference. Your earlier model comes back when you choose a reference again.
 
@@ -139,11 +140,15 @@ All options work with any chromophore set, including new chromophores. For the m
 
 Tick the absorbers to fit. The checks on this tab use the fit range and model chosen in tab 3, so set those first. Built in (from the [White Monte Carlo framework](https://github.com/CCaredda/White-Monte-Carlo/tree/main/spectra) and the [UCL BORL spectra](https://github.com/multimodalspectroscopy/UCL-NIR-Spectra), 400–1000 nm; oxCCO and redCCO 500–1000 nm): HbO2, HHb, oxCCO, redCCO, water, fat, and oxidised/reduced cytochromes b and c. With oxCCO or redCCO selected, the fit range starts at 500 nm at the earliest (no measured absolute CCO spectrum below 500 nm is included).
 
-* **Baseline:** the typical tissue concentration (gray-matter values by default; haemoglobin 76 µM in total at an oxygen saturation of 70 %, within the 60–70 % typically measured in the brain). It is used by the δ-P1 and Jacques pathlength models, by the δ-P1 reflectance model (as the composition of the reference and the starting point of every pixel), and for StO₂ in differential mode (with a constant pathlength the fitted changes assume that pathlength, e.g. 1 cm = unitary, and the StO₂ label says so). You can edit it in the table.
-* **± resolvable:** the smallest change the fit can resolve (one standard deviation) for noise of 0.001 in ΔA, with the current wavelength range, model and pathlength (for the Beer–Lambert models, with the pathlength curve of tab 3, since the change a fit resolves scales with 1/pathlength; for the δ-P1 reflectance model, at the baseline tissue; held chromophores show *held*; *–* means the pathlength cannot be computed for the range yet). Green means small compared with the baseline; orange or red means the data will hardly constrain that chromophore.
+* **Baseline:** the concentration in the reference tissue. The δ-P1 reflectance model uses it as the composition of the reference and the starting point of every pixel, the δ-P1 and Jacques pathlength models to compute the pathlength, and StO₂ is the baseline plus the fitted changes.
+    * **HbO2 and HHb are calculated from the reference you chose** (pixel, region, file or frames): its spectrum is fitted on its own with the δ-P1 reflectance model, with the scattering amplitude of *Tissue optics*, the other chromophores at their baselines, and a free brightness. The values appear in the table and in the run notes. If this is not possible, for example because the reference is not tissue or the range hardly determines haemoglobin, the run notes say so and typical gray-matter values are used (76 µM in total at an oxygen saturation of 70 %).
+    * **The others** are typical values; a dye you add starts at the value in its file (0 when it is not there yet).
+    * To enter values yourself, tick *set baselines by hand* under *Advanced* in tab 3. Settings files from before version 0.5.0 are read that way, so they give the same results as before.
+    * With a constant pathlength the fitted changes assume that pathlength (e.g. 1 cm = unitary), and the StO₂ label says so.
+* **± resolvable:** the smallest change the fit can resolve (one standard deviation) for noise of 0.001 in ΔA, with the current wavelength range (without the parts left out), model and pathlength (for the Beer–Lambert models, with the pathlength curve of tab 3, since the change a fit resolves scales with 1/pathlength; for the δ-P1 reflectance model, at the baseline tissue; held chromophores show *held*; *–* means the pathlength cannot be computed for the range yet). Green means small compared with the baseline; orange or red means the data will hardly constrain that chromophore.
 * The plot shows the selected spectra over the fit range. The coloured dot warns when two spectra are too similar to be separated.
 
-**Adding a new chromophore:** *Add chromophore from file…*, choose a two-column text/CSV file (wavelength in nm, value), give it a name and say what the values are:
+**Adding a new chromophore:** *Add chromophore from file…*, choose a two-column text/CSV file (wavelength in nm, value), give it a name that is not taken yet and say what the values are. Columns may be separated by semicolons, tabs, spaces or commas; with semicolons, tabs or spaces, a comma inside a number is a decimal comma, as in files saved by a German Excel.
 
 | Choice in the dialog | `unit:` in the file | Concentration unit |
 |---|---|---|
@@ -152,7 +157,7 @@ Tick the absorbers to fit. The checks on this tab use the fit range and model ch
 | Specific absorption coefficient, natural log, cm⁻¹ mM⁻¹ | `mua_per_mM_cm` | mM |
 | Absorption coefficient of the pure substance, cm⁻¹ | `mua_per_cm` | volume fraction |
 
-It is saved in `~/.spectrafit/chromophores` on macOS/Linux, or `%LOCALAPPDATA%\SpectraFit\chromophores` on Windows (under `SPECTRAFIT_HOME` when set), and is available from then on. You can also put files there directly, in this format:
+It is saved in `~/.spectrafit/chromophores` on macOS/Linux, or `%LOCALAPPDATA%\SpectraFit\chromophores` on Windows (under `SPECTRAFIT_HOME` when set), and is available from then on. You can also put files there directly, in this format (a file that cannot be read is skipped, and tab 4 says why):
 
 ```text
 # name: ICG
@@ -166,11 +171,11 @@ wavelength_nm,value
 ...
 ```
 
-Settings files refer to added chromophores by their file path, so the settings also work on a colleague's computer if the file is shared alongside.
+A results folder contains the spectra of added chromophores that were used, so it can be repeated on another computer. A settings file made with *Save settings…* refers to them by their file path: when you share it, put the chromophore file next to it.
 
 ### Tab 5 · Run
 
-Press **Run fit**. Afterwards the main maps are ticked in the list, each with a colour bar on the image; StO₂ and the others can be ticked too. Progress is shown at the bottom, and *Stop* interrupts. **Processor cores** (1 to the number of cores minus one; default all but one, so the computer stays usable) speeds up the non-linear fits (*a and b free*, *δ-P1 reflectance*) and the a₀/b₀ grid search; the results are the same as with one core, apart from rounding in the last digit. The linear models are already fast and always use one core. With *save after each run* ticked, every run creates a new time-stamped folder. The maps appear as layers; click a name in the list to view it, or tick *side by side* to compare several. Notes and warnings about the run appear below the list.
+Press **Run fit**. Afterwards the main maps are ticked in the list, each with a colour bar on the image; StO₂ and the others can be ticked too. Progress is shown at the bottom, and *Stop* interrupts. **Processor cores** (1 to the number of cores minus one; default all but one, so the computer stays usable) speeds up the non-linear fits (*a and b free*, *δ-P1 reflectance*) and the a₀/b₀ grid search; the results are the same as with one core, apart from rounding in the last digit. The linear models are already fast and always use one core. With *save after each run* ticked, every run creates a new time-stamped folder; *Save results* also makes a new one, inside the folder you choose, so earlier results are never overwritten. *.mat*, *.npz* and *TIFF* hold the same maps: tick those you need. The maps appear as layers; click a name in the list to view it, or tick *side by side* to compare several. Notes and warnings about the run appear below the list.
 
 **Save settings…** (top) writes the current settings to a file; **Load settings…** restores them.
 
@@ -183,14 +188,15 @@ Each results folder contains:
 | File | Content |
 |---|---|
 | `settings.yaml` | all settings of this run: reload in the program or run from the command line |
+| `chromophores/` | the spectra of your own chromophores, when some were used |
 | `results.mat` | all maps as MATLAB variables (time series: H×W×T) |
 | `results.npz` | the same for Python (`numpy.load`) |
 | `tiff/*.tif` | one 32-bit grayscale TIFF per map, for ImageJ/Fiji; time series use separate pages with a time axis |
 | `summary.csv` | mean, standard deviation, median, 5th/95th percentile of every map (per frame) |
-| `fit_info.json` | wavelengths used, reference, a₀/b₀, warnings, run time |
+| `fit_info.json` | wavelengths used, reference, baselines, a₀/b₀, frames, warnings, run time |
 | `pathlength_used.csv` | the pathlength curve (for the δ-P1 reflectance model: the mean over the fitted pixels) |
 
-Maps: one per chromophore (Δc, or c without reference); scattering (`a`, `b`, `delta_a`, `delta_b`; in the δ-P1 reflectance model a is μs′ at λ₀ in cm⁻¹; in the two models with an empirical scattering term they are not tissue scattering); `offset` (brightness) if fitted; derived `HbT`, `diffCCO` and `StO2`; `residual_rms` (fit quality); `se_*` (standard error of every fitted quantity, in the saved results only); and `flag` (0 ok, 1 a parameter at its limit, 2 not converged). Held parameters of the δ-P1 reflectance model have no standard error (NaN). In differential mode StO₂ is computed from the baseline plus the fitted changes, and its label says so; with a constant pathlength the label also gives the pathlength the changes assume (1 cm = unitary). Pixels that were not fitted are NaN.
+Maps: one per chromophore (Δc, or c without reference); scattering (`a`, `b`, `delta_a`, `delta_b`; in the δ-P1 reflectance model a is μs′ at λ₀ in cm⁻¹; in the two models with an empirical scattering term they are not tissue scattering); `offset` (brightness) if fitted; derived `HbT`, `diffCCO` and `StO2`; `residual_rms` (fit quality); `se_*` (standard error of every fitted quantity, in the saved results only); and `flag` (0 ok, 1 a parameter at its limit, 2 not converged). Held parameters of the δ-P1 reflectance model have no standard error (NaN). In differential mode StO₂ is computed from the baseline plus the fitted changes, and its label says where the baseline comes from; with a constant pathlength the label also gives the pathlength the changes assume (1 cm = unitary). Pixels that were not fitted are NaN.
 
 ---
 
@@ -203,8 +209,9 @@ spectrafit run my_settings.yaml     # run without the interface
 spectrafit run my_settings.yaml --batch "/data/session3/*.mat"   # same settings on every file
 spectrafit new-config               # write a commented settings file to edit
 spectrafit chromophores             # list available chromophores
-spectrafit example ~/spectrafit_example   # simulated test image, its true maps and matching settings
 ```
+
+With `--batch` every file gets its own folder and, for ENVI data, its own white and dark references; a file that cannot be processed is reported at the end and does not stop the others. If the output folder already holds a result, a new time-stamped folder is made next to it; `--overwrite` replaces the old result instead. `--debug` shows the technical details of an error.
 
 Paths in a settings file are relative to the file. Pixel coordinates are [row, column] in the original image (before crop and binning), so a settings file stays valid when binning changes.
 
@@ -212,18 +219,19 @@ Paths in a settings file are relative to the file. Pixel coordinates are [row, c
 
 ## 5. Things to know about accuracy
 
-* **Water and fat are barely constrained below ~750 nm.** Their absorption there is tiny, and it can be traded against the scattering slope and the offset. In the simulated example (`spectrafit example`; 530–750 nm, noise 0.1 %) their standard errors are about 10 % and 360 % of the typical tissue content, the program warns about fat, and about one pixel in eight is flagged because fat reaches zero. Holding both at their baseline (*Hold at baseline*: `water, fat`) avoids this. Use a range extending into the near infrared (e.g. 500–900 nm) if water and fat matter.
+* **Water and fat are barely constrained below ~750 nm.** Their absorption there is tiny, and it can be traded against the scattering slope and the offset. The run notes give their standard errors and warn when these are large, and pixels where one of them reaches zero are flagged. Holding both at their baseline (*Hold at baseline*: `water, fat`) avoids this. Use a range extending into the near infrared (e.g. 500–900 nm) if water and fat matter.
 * **Check the standard errors** before interpreting a chromophore map: the run notes list the typical standard error of each chromophore, and a map whose values are not much larger than it is noise. The per-pixel `se_*` maps are in the saved results but not in the map list: they all show the pattern of the fit-residual map, each scaled by its own factor (the error at a pixel is its residual times a factor set by the model), so the residual map shows *where* the fit is less certain and the number shows *how much* for each chromophore.
-* **Haemoglobins** are well determined in 530–750 nm, **CCO** less so. On the example, ΔHbO2 is recovered to within 1 % of its range; the much smaller CCO changes have a typical error of about 10 % of their range (up to about 40 % in the worst 5 % of pixels). The example is made with the same δ-P1 model that fits it, so this shows that the fit works, not how accurate the model is in real tissue. Against Monte Carlo simulations of homogeneous tissue the δ-P1 model gives haemoglobin changes about 10–15 % too large, and a wrong assumed μs′ scales all concentrations with it.
+* **Haemoglobins** are well determined in 530–750 nm, **CCO** less so. Check the standard errors in the run notes before interpreting a CCO map. Against Monte Carlo simulations of homogeneous tissue the δ-P1 model gives haemoglobin changes about 10–15 % too large, and a wrong assumed μs′ scales all concentrations with it.
+* **The calculated haemoglobin baseline** needs reflectance calibrated with a white reference at every wavelength (a wrong overall brightness does not matter). In simulated tests with a true saturation of 20–98 % and tissue that differed from the assumptions (scattering, CCO, water and fat), the StO₂ of the reference was typically within 2–3 percentage points, but up to about 16 off in tissue with little blood. The total haemoglobin is as accurate as the assumed μs′. It has not been validated on tissue yet.
 * **Binning** reduces noise as well as run time; 4×4 is a good start for 2048×2048 images.
 * **The δ-P1 reflectance model fixes ratios, not scale, on its own.** Its concentrations and pathlengths are as accurate as the anchor (the held μs′ amplitude, or held chromophores); StO₂ is not affected. On simulated tissue with 0.5 % noise, whose μs′ differed from the assumed value by 18 % (median), holding a gave haemoglobin errors of the same size (median 15–18 %) and StO₂ within 0.5 percentage points; holding water with a fit range of 530–1000 nm gave 1–3 %.
-* **Speed** for 512×512 pixels (2048² binned 4×): linear models take under 1 s. *a and b free* takes about 70 s on one core plus about 90 s for the a₀/b₀ grid search (skip it by entering a₀, b₀); both run on several cores, which on two cores halves the time and on an 8-core laptop should cut it 4–6 times. The δ-P1 reflectance model takes about two thirds of the time of *a and b free* and needs no grid search. Reading a 2 GB 2048×2048×127 file with binning takes a few seconds and about 0.4 GB of memory.
+* **Speed** for 512×512 pixels (2048² binned 4×): linear models take under 1 s. *a and b free* takes about 70 s on one core plus about 60 s for the a₀/b₀ grid search (skip it by entering a₀, b₀); both run on several cores, which on two cores halves the time and on an 8-core laptop should cut it 4–6 times. The δ-P1 reflectance model takes about a third of the time of *a and b free* and needs no grid search. Reading a 2 GB 2048×2048×127 file with binning takes a few seconds and about 0.4 GB of memory.
 
 ---
 
 ## 6. For developers: relation to the research code
 
-The application implements its forward model in `spectrafit.model.Problem.predict()`. The original `src/scattering_model/scatter.py` / `compute_delta_A()` is only an optional validation reference: when that research file is present, a test compares the two implementations (`tests/test_core.py::test_matches_research_code_model`). The application does not import or require it. The δ-P1 and Jacques formulas were converted from the sympy pickles into plain NumPy (`_pathlength_formulas.py`) and checked to give identical values, so sympy and pickle files are no longer needed. The δ-P1 reflectance itself is in `spectrafit.dp1`: Carp et al.'s α + β written over one denominator, which removes the removable singularity of the original form (where μeff equals μt*), with derivatives by complex step. The tissue-baseline δ-P1 pathlength now uses it too; a test checks it against the research code's formula (`test_dp1_reflectance_matches_paper_and_research_pathlength`). Differences:
+The application implements its forward model in `spectrafit.model.Problem.predict()`. The original `src/scattering_model/scatter.py` / `compute_delta_A()` is only an optional validation reference: when that research file is present, a test compares the two implementations (`tests/test_core.py::test_matches_research_code_model`). The application does not import or require it. The δ-P1 and Jacques formulas were converted from the sympy pickles into plain NumPy (`_pathlength_formulas.py`) and checked to give identical values, so sympy and pickle files are no longer needed. The δ-P1 reflectance itself is in `spectrafit.dp1`: Carp et al.'s α + β written over one denominator, which removes the removable singularity of the original form (where μeff equals μt*). The tissue-baseline δ-P1 pathlength now uses it too; a test checks it against the research code's formula (`test_dp1_reflectance_matches_paper_and_research_pathlength`). Differences:
 
 * **Solver.** The free-scattering fit scans b on a grid, refines it per pixel (golden section, then Gauss–Newton), and solves the linear part exactly with bounds for every b. This gives the global optimum in b on the grid instead of scipy's local optimum from (a₀, b₀). On noisy test data its residual is never larger than scipy's. The scipy pixel-by-pixel solver is still available as *Exact*.
 * **Linear modes** ("no scattering" and "fixed b") are new. They are solved for the whole image in one step.
@@ -232,7 +240,7 @@ The application implements its forward model in `spectrafit.model.Problem.predic
 * **Normalisation offset.** The research code adds 0.1 to the reflectance after white/dark calibration. SpectraFit no longer does: the offset distorts the attenuation (it shrinks every change by R/(R + 0.1)) and biases the concentrations. Older settings files that set `data.normalisation_offset` still run, with a warning.
 * **Pathlength and scattering term.** The research code computes ΔA = PL · (M Δc + S); SpectraFit multiplies only the absorption by the pathlength, ΔA = PL · M Δc + S. With a unitary pathlength the two are identical (`tests/test_core.py::test_matches_research_code_model`).
 * **No absolute Beer–Lambert fits.** Without a reference only the δ-P1 reflectance model is available. The pathlength options give the differential pathlength ∂A/∂μa; using it for the absolute attenuation overestimates concentrations about 2–3 times.
-* **Chromophores and baselines** come from files, not code. The gray-matter baseline values are the defaults.
+* **Chromophores and baselines** come from files, not code. The gray-matter baseline values are the defaults; with a reference, HbO2 and HHb are calculated from it (new in 0.5.0, not in the research code).
 * **HELICOID data** (ENVI files with white/dark references) is read directly, calibrated as (raw − dark)/(white − dark), with non-positive values set to 0.01 (the research code also adds 0.1; see *Normalisation offset*).
 * **Not carried over:** HELICOID label maps and the automatic blood-pixel reference (pick the reference pixel on the image instead), wavelength selection, and the deep-learning models. Those remain in `src/`.
 
@@ -240,6 +248,6 @@ Calling SpectraFit from your own Python script: the multi-core fit starts worker
 
 Run the tests with `pip install -e ".[gui,test]" pytest-qt` and `python -m pytest` (on a Linux server without a screen: `xvfb-run -a python -m pytest`).
 
-**User guide and screenshot.** Edit only this `README.md`. Then run `python tools/build_guide.py`, which writes `README.html` (the guide in the release zip, which opens with a double-click) and the identical `src/spectrafit/data/README.html` shipped inside installed packages. A test fails if either copy is out of date. `python tools/make_screenshot.py` remakes `docs/screenshot.png` from the simulated example; with `--data FILE --ref ROW COL --credit "…"` it uses a real image instead. `README.md`, `docs/`, `tools/` and `tests/` are left out of the release zip (`.gitattributes`).
+**User guide and screenshot.** Edit only this `README.md`. Then run `python tools/build_guide.py`, which writes `README.html` (the guide in the release zip, which opens with a double-click) and the identical `src/spectrafit/data/README.html` shipped inside installed packages. A test fails if either copy is out of date. `python tools/make_screenshot.py --data FILE --ref ROW COL --credit "…"` remakes `docs/screenshot.png` from a recording; `--credit` is the note shown on the picture. `README.md`, `docs/`, `tools/` and `tests/` are left out of the release zip (`.gitattributes`).
 
 **Windows application.** How the Windows installer and portable ZIP are built and checked is described in the [Windows packaging guide](https://github.com/HyperProbe/SpectraFit/blob/main/spectrafit/packaging/windows/README.md).

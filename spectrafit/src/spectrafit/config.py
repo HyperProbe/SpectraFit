@@ -120,6 +120,11 @@ class ChromophoreSettings:
     """Additional chromophore files, used in addition to the built-in library."""
     baselines: Dict[str, float] = field(default_factory=dict)
     """Override the baseline (typical tissue) concentration of a chromophore."""
+    calculated_baseline: bool = True
+    """With a reference: calculate the HbO2 and HHb baselines from the reference spectrum (an absolute fit of the
+    δ-P1 reflectance model, with the other chromophores at their baselines). Not used when `baselines` gives a value
+    for HbO2 or HHb. Settings files that name a model but not this setting (written before it existed) are read
+    with it off."""
 
 
 @dataclass
@@ -262,13 +267,20 @@ class Config:
         model = (d or {}).get("model") or {}
         if "mode" in model and "reference_offset" not in model:
             cfg.model.reference_offset = False  # older settings file: keep reproducing its results
+        if "mode" in model and "calculated_baseline" not in ((d or {}).get("chromophores") or {}):
+            cfg.chromophores.calculated_baseline = False  # likewise
         cfg.validate()
         return cfg
 
     @classmethod
     def load(cls, path: str | Path) -> "Config":
         with Path(path).open("r", encoding="utf-8") as fh:
-            d = yaml.safe_load(fh) or {}
+            try:
+                d = yaml.safe_load(fh) or {}
+            except yaml.YAMLError as e:
+                raise ValueError(f"{Path(path).name} is not a valid settings file: {e}") from None
+        if not isinstance(d, dict):
+            raise ValueError(f"{Path(path).name} is not a SpectraFit settings file.")
         cfg = cls.from_dict(d)
         # relative paths in a config file are relative to the config file
         base = Path(path).resolve().parent
@@ -291,9 +303,18 @@ class Config:
                 setattr(self.data, attr, fix(v))
         if isinstance(self.data.wavelengths, str) and self.data.wavelengths.lower().endswith((".csv", ".txt")):
             self.data.wavelengths = fix(self.data.wavelengths)
-        self.reference.file = fix(self.reference.file)
-        self.pathlength.file = fix(self.pathlength.file)
-        self.chromophores.extra_files = [fix(f) for f in self.chromophores.extra_files]
+        def nearby(p):
+            """A file that is not at its saved place (settings from another computer) is looked for by name next to
+            the settings file and in its 'chromophores' folder."""
+            q = fix(p)
+            if not q or Path(q).is_file():
+                return q
+            name = Path(p.replace("\\", "/")).name
+            return next((str(c) for c in (base / name, base / "chromophores" / name) if c.is_file()), q)
+
+        self.reference.file = nearby(self.reference.file)
+        self.pathlength.file = nearby(self.pathlength.file)
+        self.chromophores.extra_files = [nearby(f) for f in self.chromophores.extra_files]
         self.output.folder = fix(self.output.folder)
 
     def validate(self) -> None:
@@ -350,18 +371,54 @@ def _check(cond: bool, msg: str) -> None:
         raise ValueError(msg)
 
 
+_SECTIONS = {"DataSettings": "data", "ReferenceSettings": "reference", "ChromophoreSettings": "chromophores",
+             "SpectralSettings": "spectral", "ModelSettings": "model", "ScatteringReference": "model.reference_scattering",
+             "PathlengthSettings": "pathlength", "TissueSettings": "pathlength.tissue", "SolverSettings": "solver",
+             "MaskSettings": "mask", "OutputSettings": "output"}
+
+
+def _numbers(value, kind: str, where: str):
+    """Numbers written as text (YAML reads 1e-1 as text) → numbers, also inside lists and dictionaries."""
+    if isinstance(value, (list, tuple)):
+        return [_numbers(v, kind, where) for v in value]
+    if isinstance(value, dict):
+        return {k: _numbers(v, kind, where) for k, v in value.items()}
+    if value is None or isinstance(value, bool):
+        return value
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{where} must be a number, not '{value}'.") from None
+    if kind == "float":
+        return x
+    if x != int(x):
+        raise ValueError(f"{where} must be a whole number, not '{value}'.")
+    return int(x)
+
+
 def _from_dict(cls, d: dict):
     kwargs = {}
     names = {f.name: f for f in fields(cls)}
+    section = _SECTIONS.get(cls.__name__, "")
+    if not isinstance(d, dict):
+        raise ValueError(f"The section '{section}' of the settings file must hold settings (name: value), not '{d}'.")
     unknown = set(d) - set(names)
     if unknown:
-        raise ValueError(f"Unknown setting(s) in section '{cls.__name__}': {', '.join(sorted(unknown))}")
+        raise ValueError(f"Unknown setting(s) in section '{cls.__name__}': {', '.join(sorted(map(str, unknown)))}")
     for name, f in names.items():
         if name not in d:
             continue
         value = d[name]
+        kind = str(f.type)
         default = f.default_factory() if f.default_factory is not dataclasses.MISSING else f.default  # type: ignore
-        if is_dataclass(default) and isinstance(value, dict):
+        if value is None and not kind.startswith("Optional"):
+            continue  # an empty section or setting: the default
+        where = f"{section}.{name}" if section else name
+        if is_dataclass(default):
             value = _from_dict(type(default), value)
+        elif "float" in kind or "int" in kind:
+            value = _numbers(value, "float" if "float" in kind else "int", where)
+        elif kind == "List[str]" and isinstance(value, str):
+            value = [value]
         kwargs[name] = value
     return cls(**kwargs)

@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 from importlib.metadata import version
 from pathlib import Path
 
@@ -13,9 +14,11 @@ from spectrafit.chromophores import Chromophore, ChromophoreLibrary, absorption_
 from spectrafit.config import Config
 from spectrafit.pathlength import global_pathlength
 from spectrafit.pipeline import run
-from spectrafit.synthetic import make_cube, write_envi, write_mat
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from number_cubes import make_cube, write_envi, write_mat  # noqa: E402
+
 FIXTURES = ROOT / ".windows-baseline/step4-fixtures"
 
 
@@ -32,6 +35,7 @@ def config(path, mode="free_scattering", absolute=False):
     cfg.model.mode = mode
     cfg.pathlength.mode = "constant"  # the synthetic cubes use a 1 cm pathlength and no brightness offset
     cfg.model.reference_offset = False
+    cfg.chromophores.calculated_baseline = False  # the reference of these cubes is not a tissue spectrum
     cfg.model.fixed_b = 1.2
     cfg.model.reference_scattering.method = "manual"
     cfg.model.reference_scattering.a0 = 20.0
@@ -70,12 +74,11 @@ def main():
         cases.append(item)
         print(f"Prepared {name}", flush=True)
 
-    for absolute in (False, True):
-        for mode in ("no_scattering", "fixed_b", "free_scattering"):
-            name = f"{'absolute' if absolute else 'differential'}-{mode}"
-            sim = make_cube(shape=(14, 14), mode=mode, absolute=absolute, seed=1)
-            data = write_mat(FIXTURES / "data" / f"{name} ü.mat", sim["cube"], sim["wavelengths"])
-            add(name, config(data, mode, absolute), sim, "MATLAB v5; known synthetic concentrations")
+    for mode in ("no_scattering", "fixed_b", "free_scattering"):  # these models need a reference
+        name = f"differential-{mode}"
+        sim = make_cube(shape=(14, 14), mode=mode, seed=1)
+        data = write_mat(FIXTURES / "data" / f"{name} ü.mat", sim["cube"], sim["wavelengths"])
+        add(name, config(data, mode), sim, "MATLAB v5; known synthetic concentrations")
 
     sim = make_cube(shape=(5, 5), mode="free_scattering", noise=0.003, seed=7)
     path = write_mat(FIXTURES / "data/exact.mat", sim["cube"], sim["wavelengths"])

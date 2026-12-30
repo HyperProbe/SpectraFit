@@ -21,12 +21,13 @@ reference:
   pixel: [100, 100]             # type pixel: [row, column]
   roi: null                     # type roi: polygon [[row, col], [row, col], ...]
   file: null                    # type file: two columns wavelength_nm, reflectance
-  frame: null                   # type frame: [k] or [start, stop]; for pixel/roi in a time series: the frame to take it from
+  frame: null                   # type frame: [k] or [start, stop]; for pixel/roi in a time series: the frame to take it from. Counted from 0 as in the recording
 
 chromophores:
   names: [HbO2, HHb, oxCCO, redCCO, water, fat]   # see: spectrafit chromophores
   extra_files: []               # your own chromophore files
-  baselines: {}                 # override typical tissue concentrations, e.g. {HbO2: 0.06}
+  calculated_baseline: true     # calculate the HbO2 and HHb baselines from the reference; false = typical values
+  baselines: {}                 # set concentrations by hand, e.g. {water: 0.8}; a value for HbO2 or HHb switches the calculation off
 
 spectral:
   range: [530, 750]             # fit range in nm

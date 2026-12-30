@@ -4,8 +4,8 @@ verify_frozen.py (and the frozen GUI check it runs) proves that the built applic
 the source results for one measurement. The real cube and its saved results
 (validation/windows-baseline/real-cube-settings.yaml, .windows-baseline/real-cube-results/) are
 private and not in the repository. On a build machine without them, this script writes the
-simulated example cube, settings for it and the results of the source code to the same places, so
-the same check runs on simulated data. It never overwrites an existing baseline.
+cube of computed numbers (tests/number_cubes.py), settings for it and the results of the source code to
+the same places, so the same check still runs. It never overwrites an existing baseline.
 
     python packaging/windows/prepare_ci_baseline.py [--model delta_p1_reflectance]
 """
@@ -17,11 +17,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SETTINGS = ROOT / "validation/windows-baseline/real-cube-settings.yaml"
 RESULTS = ROOT / ".windows-baseline/real-cube-results"
-DATA = ROOT / ".windows-baseline/public-example"
+DATA = ROOT / ".windows-baseline/public-cube"
 
 
 def main():
-    from spectrafit.cli import cmd_example
+    sys.path.insert(0, str(ROOT / "tests"))
+    from number_cubes import make_cube, write_mat
     from spectrafit.config import MODES, Config
     from spectrafit.pipeline import run
 
@@ -32,8 +33,11 @@ def main():
     if SETTINGS.exists() or RESULTS.exists():
         raise SystemExit(f"A baseline already exists ({SETTINGS} or {RESULTS}); this script does not replace it.")
 
-    cmd_example(argparse.Namespace(folder=str(DATA)))
-    cfg = Config.load(DATA / "example_settings.yaml")  # makes the data path absolute
+    DATA.mkdir(parents=True, exist_ok=True)
+    cube = make_cube(shape=(160, 160), mode="no_scattering", noise=0.001, seed=3, realistic=True)
+    cfg = Config()
+    cfg.data.file = str(write_mat(DATA / "cube.mat", cube["cube"], cube["wavelengths"]))
+    cfg.reference.pixel = [0, 0]
     cfg.model.mode = args.model
     cfg.solver.cores = 2  # verify_frozen.py sets 1 and 2 cores itself; the results are identical
     cfg.output.folder = str(RESULTS)
@@ -41,7 +45,7 @@ def main():
     results.save(RESULTS, ["npz"])
     SETTINGS.parent.mkdir(parents=True, exist_ok=True)
     cfg.save(SETTINGS)
-    print(f"Public baseline: {args.model} on the simulated example ({DATA}).")
+    print(f"Public baseline: {args.model} on computed numbers ({DATA}).")
     print(f"  settings: {SETTINGS}")
     print(f"  source results: {RESULTS / 'results.npz'} ({len(results.maps)} maps)")
     return 0

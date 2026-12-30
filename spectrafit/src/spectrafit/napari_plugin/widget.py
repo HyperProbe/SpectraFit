@@ -1,6 +1,6 @@
 """SpectraFit dock widget for napari.
 
-Tabs: 1 Data · 2 Reference · 3 Chromophores · 4 Model · 5 Run & results.
+Tabs: 1 Data · 2 Reference · 3 Model · 4 Chromophores · 5 Run.
 A second dock, the fit inspector, plots the spectrum and fit of any clicked pixel.
 All settings map one-to-one to the YAML settings file (spectrafit.config.Config).
 """
@@ -8,28 +8,31 @@ All settings map one-to-one to the YAML settings file (spectrafit.config.Config)
 from __future__ import annotations
 
 import copy
+import re
 import traceback
 from contextlib import nullcontext
 from pathlib import Path
 from typing import List, Optional
 
 import numpy as np
-from qtpy.QtCore import QObject, Qt, Signal
-from qtpy.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+from qtpy.QtCore import QObject, Qt, QTimer, Signal
+from qtpy.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget,
+                            QDoubleSpinBox,
                             QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                             QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                             QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ..chromophores import (UNIT_DESCRIPTIONS, Chromophore, ChromophoreLibrary, absorption_matrix, builtin_dir,
                             collinearity_report, common_range, detection_limits, match_names, read_chromophore_file,
-                            user_dir, write_chromophore_file)
+                            reserved_name, user_dir, write_chromophore_file)
 from .. import dp1
 from ..config import (DELTA_P1_MODEL, LINEAR_SLOPE_MODEL, MODE_LABELS, PATHLENGTH_LABELS, PATHLENGTH_MODES,
-                      REFERENCE_LABELS, REFERENCE_OFFSET_MODES, REFERENCE_TYPES, Config, ModelSettings,
+                      REFERENCE_LABELS, REFERENCE_OFFSET_MODES, REFERENCE_TYPES, Config, DataSettings, ModelSettings,
                       PathlengthSettings, TissueSettings)
 from ..io import inspect_file, read_spectrum_file, resolve_files
 from ..paths import find_guide
 from ..pathlength import JACQUES_TISSUES, global_pathlength
+from ..pipeline import fresh_folder, reference_baseline
 
 AXES_CHOICES = ["(automatic)", "HWB", "WHB", "BHW", "BWH", "HBW", "WBH", "HWBT", "WHBT", "BHWT", "THWB", "HWTB"]
 MAIN_MAPS = ["HbT", "HbO2", "HHb", "diffCCO", "oxCCO", "redCCO", "b", "delta_a", "residual_rms"]
@@ -172,7 +175,7 @@ class PlotPanel(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.canvas)
-        self.canvas.setMinimumHeight(int(height * 70))
+        self.canvas.setMinimumHeight(int(height * 45))  # small enough for a laptop screen; it grows with the window
 
     def clear(self, title=""):
         self.ax.clear()
@@ -210,7 +213,9 @@ class InspectorWidget(QWidget):
         self.plot.clear("")
         self.plot.canvas.draw_idle()
 
-    def show_reflectance(self, wl, spec, title):
+    def show_reflectance(self, wl, spec, title, info=None):
+        self._last = None  # the contributions box must not bring an earlier pixel back
+        self.info.setText(info or title)
         self.plot.clear(title)
         self.plot.ax.plot(wl, spec, "k-", lw=1.2, label="reflectance")
         self.plot.ax.set_xlabel("Wavelength (nm)", fontsize=8)
@@ -254,9 +259,10 @@ class AddChromophoreDialog(QDialog):
             self.unit.addItem(d, k)
         lay.addRow("Values are", self.unit)
         self.baseline = _dspin(0, 1e6, 0.0, 0.001, 5)
-        lay.addRow("Typical tissue concentration", self.baseline)
-        lay.addRow(_hint("Used only by the δ-P1 and Jacques pathlength models (to compute tissue absorption). "
-                         "Leave 0 if unknown. Unit: mM, or volume fraction for 'pure substance' spectra."))
+        lay.addRow("Concentration in the reference", self.baseline)
+        lay.addRow(_hint("How much of it the reference tissue contains, in mM (volume fraction for 'pure substance' "
+                         "spectra). 0 for a dye that is not there yet: with the δ-P1 model its concentration can then "
+                         "only rise."))
         self.source = QLineEdit()
         self.source.setPlaceholderText("reference / where the spectrum comes from (optional)")
         lay.addRow("Source", self.source)
@@ -287,11 +293,25 @@ class AddChromophoreDialog(QDialog):
             name = self.name.text().strip()
             if not name or not name.replace("_", "").replace("-", "").isalnum():
                 raise ValueError("Use a short name with letters, digits, - or _ only.")
-            wl, val = read_spectrum_file(self.file.text())
+            library = ChromophoreLibrary()
+            if name.casefold() in {n.casefold() for n in library.builtin_names}:
+                raise ValueError(f"'{name}' is a chromophore of the program. Choose another name, for example {name}_own.")
+            if reserved_name(name):
+                raise ValueError(f"'{name}' is the name of another result map. Choose another name.")
+            if not Path(self.file.text().strip()).is_file():
+                raise ValueError("Choose the file with the spectrum.")
+            wl, val = read_spectrum_file(self.file.text().strip())
+            target = user_dir() / f"{name}.csv"
+            if name in library:
+                target = Path(library.get(name).path)
+            if target.exists() and QMessageBox.question(
+                    self, "Replace chromophore", f"Your library already has '{name}'. Replace it?\n\nLater analyses will "
+                    "use the new spectrum.") != QMessageBox.StandardButton.Yes:
+                return
             c = Chromophore(name=name, wavelengths=wl, values=val, unit=self.unit.currentData(),
                             label=self.label.text().strip() or name, baseline=self.baseline.value(),
                             source=self.source.text().strip())
-            self.result_path = write_chromophore_file(c, user_dir() / f"{name}.csv")
+            self.result_path = write_chromophore_file(c, target)
             self.accept()
         except Exception as e:
             QMessageBox.warning(self, "Cannot add chromophore", str(e))
@@ -312,6 +332,10 @@ class SpectraFitWidget(QWidget):
         self._file_info = None
         self._image_key = None  # which image the crop, reference and regions belong to
         self._ref_confirmed = False  # reference pixel chosen for the current image
+        self._previous_reference = False  # an earlier image had a reference pixel, which can be used again
+        self._inspected = None  # the path whose variables are listed in tab 1
+        self._height_shared = False
+        self._calculated = {}  # HbO2 and HHb baselines calculated from the reference
         self._auto_refs = False  # white/dark references were filled in automatically for the current file
         self._config = Config()
         self._updating_scale = False
@@ -340,8 +364,9 @@ class SpectraFitWidget(QWidget):
         self.tabs.addTab(_scrollable(model_tab), "3 Model")
         self.tabs.addTab(_scrollable(chrom_tab), "4 Chromophores")
         self.tabs.addTab(_scrollable(run_tab), "5 Run")
-        # tabs scroll, so they would otherwise shrink to nothing next to the Fit inspector
-        self.tabs.setMinimumHeight(430)
+        # tabs scroll, so they would otherwise shrink to nothing next to the Fit inspector; low enough for a laptop
+        self.tabs.setMinimumHeight(200)
+        self.tabs.currentChanged.connect(lambda i: i == 3 and self._refresh_baseline())
         outer.addWidget(self.tabs, 1)
 
         self.progress = QProgressBar()
@@ -371,6 +396,32 @@ class SpectraFitWidget(QWidget):
         self._refresh_chromophore_table(Config().chromophores.names)
         for combo in self.findChildren(QComboBox):
             _compact_combo(combo)
+        if self.library.problems:
+            self.status.setText(f"Start by choosing a data file in tab 1. {len(self.library.problems)} file(s) in your "
+                                "chromophore folder could not be read: see tab 4.")
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._height_shared:  # once; afterwards the two panels keep their proportions, or what the user chose
+            self._height_shared = True
+            QTimer.singleShot(0, self._share_height)
+
+    def _share_height(self):
+        """Give the Fit inspector about a third of the height on the right and the settings the rest."""
+        def dock_of(widget):
+            while widget is not None and not isinstance(widget, QDockWidget):
+                widget = widget.parentWidget()
+            return widget
+
+        try:
+            docks = [dock_of(self.inspector), dock_of(self)]
+            window = self.viewer.window._qt_window
+            if None in docks or any(d.isFloating() or window.dockWidgetArea(d) != window.dockWidgetArea(docks[0]) for d in docks):
+                return
+            total = sum(d.height() for d in docks)
+            window.resizeDocks(docks, [int(0.36 * total), total - int(0.36 * total)], Qt.Orientation.Vertical)
+        except (AttributeError, RuntimeError):  # another napari version, or the window is already closing
+            pass
 
     # ======================================================================== tab 1: data
     def _build_data_tab(self) -> QWidget:
@@ -379,6 +430,7 @@ class SpectraFitWidget(QWidget):
         form = QFormLayout()
         self.file_edit = QLineEdit()
         self.file_edit.setPlaceholderText(".mat or ENVI file, or a folder (time series / HELICOID sample)")
+        self.file_edit.editingFinished.connect(self._path_edited)
         row = QWidget()
         rl = QHBoxLayout(row)
         rl.setContentsMargins(0, 0, 0, 0)
@@ -429,7 +481,8 @@ class SpectraFitWidget(QWidget):
         self.binning.setToolTip("Averages n×n pixels. 4 turns 2048×2048 into 512×512: 16× faster and less noisy.")
         form.addRow("Binning (n×n)", self.binning)
         self.frames_edit = QLineEdit()
-        self.frames_edit.setPlaceholderText("all frames  (or e.g. 0, 50  or  0, 50, 2)")
+        self.frames_edit.setPlaceholderText("all frames  (or e.g. 0-49, or 0-49:2 for every second one)")
+        self.frames_edit.setToolTip("First and last frame, both included, counted from 0. ':2' takes every second frame.")
         form.addRow("Time frames", self.frames_edit)
         lay.addLayout(form)
 
@@ -469,20 +522,32 @@ class SpectraFitWidget(QWidget):
             "Hyperspectral data (*.mat *.hdr);;MATLAB files (*.mat);;ENVI headers (*.hdr);;All files (*)")
         if f:
             self.file_edit.setText(f)
-            self._inspect(f)
+            self._inspect_path(f)
 
     def _browse_data_folder(self):
         d = QFileDialog.getExistingDirectory(self, "Folder: one .mat file per time frame, or one ENVI cube (HELICOID)")
         if d:
             self.file_edit.setText(d)
-            from ..io import resolve_files
+            self._inspect_path(d)
 
-            try:
-                files = resolve_files(d)
-            except FileNotFoundError as e:
-                self.data_info.setPlainText(str(e))
-                return
-            self._inspect(files[0], n_files=len(files))
+    def _data_path(self) -> str:
+        """The path in tab 1, without the quotation marks that 'Copy as path' on Windows adds."""
+        return self.file_edit.text().strip().strip('"').strip()
+
+    def _path_edited(self):
+        """A path that was typed or pasted: look into the file, as after choosing it with 'File…'."""
+        path = self._data_path()
+        if path and path != self._inspected:
+            self._inspect_path(path)
+
+    def _inspect_path(self, path: str):
+        self._inspected = path
+        try:
+            files = resolve_files(path)
+        except (FileNotFoundError, ValueError) as e:
+            self.data_info.setPlainText(str(e))
+            return
+        self._inspect(files[0], n_files=len(files))
 
     def _browse_into(self, edit: QLineEdit, pattern: str):
         f, _ = QFileDialog.getOpenFileName(self, "Select file", "", f"Files ({pattern});;All files (*)")
@@ -544,13 +609,14 @@ class SpectraFitWidget(QWidget):
     # ------------------------------------------------------------------ load
     def _load_data(self):
         try:
-            cfg = self.gather_config()
-            new_image = _source_key(resolve_files(cfg.data.file)) != self._image_key
+            self._path_edited()
+            data = self._gather_data()  # tab 1 only: a mistake in another tab does not stop loading
+            new_image = _source_key(resolve_files(data.file)) != self._image_key
         except Exception as e:
-            return self._error("Settings", e)
+            return self._error("Data settings", e)
         if new_image:
-            cfg.data.crop = None  # a crop drawn on another image does not apply
-        self._run_in_thread(self._do_load, cfg.data, on_done=self._loaded, label="Loading")
+            data.crop = None  # a crop drawn on another image does not apply
+        self._run_in_thread(self._do_load, data, on_done=self._loaded, label="Loading")
 
     def _do_load(self, data_settings):
         from ..io import load_data
@@ -576,6 +642,7 @@ class SpectraFitWidget(QWidget):
         self.undo_crop_button.setEnabled(False)
         self._roi_original = None
         self._mask_polys_original = []
+        self._previous_reference = self._previous_reference or self._ref_confirmed
         self._ref_confirmed = False
         self._remove_layers(names=["Crop", "Reference region", "Fit region", "Reference pixel"])
 
@@ -583,9 +650,8 @@ class SpectraFitWidget(QWidget):
         key = _source_key(data.files)
         new_image = key != self._image_key
         if not new_image and self.data is not None:
-            cfg = self.gather_config()
-            self._roi_original = cfg.reference.roi
-            self._mask_polys_original = cfg.mask.polygons
+            self._roi_original = self._reference_region()
+            self._mask_polys_original = self._fit_regions()
             self._remove_layers(names=["Reference region", "Fit region"])
         self.data = data
         self._clear_results()
@@ -594,6 +660,10 @@ class SpectraFitWidget(QWidget):
             self._image_key = key
         self._remove_layers(prefix="SpectraFit: ", names=[INSPECTED])
         T = data.n_frames
+        self._calculated = {}
+        if T > 1 and self.ref_f0.value() not in data.frame_numbers:  # frames are numbered as in the recording
+            self.ref_f0.setValue(data.frame_numbers[0])
+            self.ref_f1.setValue(data.frame_numbers[0])
         rgb = np.stack([data.rgb(frame=t) for t in range(T)]) if T > 1 else data.rgb()
         self._add_or_replace_image("SpectraFit: colour preview", rgb, rgb=True)
         # bands first: napari aligns trailing axes, so maps (T, H, W) share the time axis with the cube (B, T, H, W)
@@ -604,7 +674,9 @@ class SpectraFitWidget(QWidget):
         self._on_dims_step()  # label the band (and time) slider
         self._sync_geometry_layers()
         H, W = data.shape
-        lines = [f"Loaded {len(data.files)} file(s); working image {H}×{W} pixels, {T} frame(s), "
+        numbers = data.frame_numbers
+        frames = f"{T} frames ({numbers[0]}–{numbers[-1]})" if T > 1 else "1 frame"
+        lines = [f"Loaded {len(data.files)} file(s); working image {H}×{W} pixels, {frames}, "
                  f"{data.wavelengths.size} bands {data.wavelengths[0]:g}–{data.wavelengths[-1]:g} nm."] + data.notes
         if new_image:
             lines.append("New image: results, crop, reference and regions of the previous image were cleared; "
@@ -622,10 +694,15 @@ class SpectraFitWidget(QWidget):
         poly = self._first_shape("Crop")
         if poly is None:
             return self._info("Draw a rectangle in the 'Crop' layer first (button 'Draw…').")
-        rows, cols = poly[:, -2], poly[:, -1]
-        r0, c0 = self.data.to_original(max(0, rows.min()), max(0, cols.min()))
-        r1, c1 = self.data.to_original(rows.max(), cols.max())
-        self._crop = [int(r0), int(np.ceil(r1)), int(c0), int(np.ceil(c1))]
+        # napari draws pixel i from i − 0.5 to i + 0.5, so the edge at i − 0.5 is where original pixel i·binning starts
+        b, crop = self.data.binning, []
+        for v, size, start in ((poly[:, -2], self.data.shape[0], self.data.crop[0]),
+                               (poly[:, -1], self.data.shape[1], self.data.crop[2])):
+            lo, hi = (float(np.clip(e + 0.5, 0, size)) * b + start for e in (v.min(), v.max()))
+            crop += [int(np.floor(lo + 1e-6)), int(np.ceil(hi - 1e-6))]
+        if crop[1] - crop[0] < b or crop[3] - crop[2] < b:
+            return self._info("The rectangle is outside the image or too small. Draw it again.")
+        self._crop = crop
         self.crop_label.setText(f"rows {self._crop[0]}–{self._crop[1]}, cols {self._crop[2]}–{self._crop[3]}")
         self.undo_crop_button.setEnabled(True)
         self._remove_layers(names=["Crop"])
@@ -771,15 +848,16 @@ class SpectraFitWidget(QWidget):
             return self._error("Reference", e)
         if ref.spectrum is None:
             return self._info(ref.description)
-        self.inspector.show_reflectance(self.data.wavelengths, ref.spectrum, "Reference spectrum")
+        self.inspector.show_reflectance(self.data.wavelengths, ref.spectrum, "Reference spectrum", ref.description)
 
     # ======================================================================== tab 4: chromophores
     def _build_chromophore_tab(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.addWidget(_hint("Tick the absorbers to fit. The baseline is the typical tissue concentration, "
-                            "used only by the δ-P1 / Jacques pathlength models. The checks below use the "
-                            "fit range and model chosen in tab 3."))
+        lay.addWidget(_hint("Tick the absorbers to fit. The baseline is the concentration in the reference tissue: the δ-P1 "
+                            "model, the pathlength models and StO₂ start from it. HbO2 and HHb are calculated from the "
+                            "reference you chose; the others are typical values. The checks below use the fit range and "
+                            "model of tab 3."))
         self.chrom_table = QTableWidget(0, 5)
         self.chrom_table.setHorizontalHeaderLabels(["Fit", "Chromophore", "Baseline", "Unit", "± resolvable"])
         self.chrom_table.horizontalHeaderItem(4).setToolTip(
@@ -794,9 +872,16 @@ class SpectraFitWidget(QWidget):
         self.chrom_table.verticalHeader().setVisible(False)
         self.chrom_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.chrom_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        self.chrom_table.itemChanged.connect(lambda *_: self._update_chromophore_plot())
+        self.chrom_table.itemChanged.connect(self._chromophore_edited)
         self.chrom_table.verticalHeader().setDefaultSectionSize(24)
         lay.addWidget(self.chrom_table)
+        self.baseline_label = QLabel("")
+        self.baseline_label.setWordWrap(True)
+        lay.addWidget(self.baseline_label)
+        self.library_label = QLabel("")
+        self.library_label.setWordWrap(True)
+        self.library_label.setStyleSheet("color: #e65100;")
+        lay.addWidget(self.library_label)
         row = QHBoxLayout()
         b_add = QPushButton("Add chromophore from file…")
         b_add.clicked.connect(self._add_chromophore)
@@ -839,8 +924,7 @@ class SpectraFitWidget(QWidget):
             it.setToolTip(f"{c.label}\n{c.range[0]:g}–{c.range[1]:g} nm; {UNIT_DESCRIPTIONS[c.unit]}\n{c.source}")
             it.setFlags(Qt.ItemFlag.ItemIsEnabled)
             t.setItem(r, 1, it)
-            b = QTableWidgetItem(f"{baselines.get(name, c.baseline):g}")
-            t.setItem(r, 2, b)
+            t.setItem(r, 2, QTableWidgetItem(f"{baselines.get(name, c.baseline):g}"))
             u = QTableWidgetItem(c.concentration_unit)
             u.setFlags(Qt.ItemFlag.ItemIsEnabled)
             t.setItem(r, 3, u)
@@ -851,21 +935,112 @@ class SpectraFitWidget(QWidget):
         t.setColumnWidth(2, max(80, t.columnWidth(2)))
         t.blockSignals(False)
         self._fit_table_height()
-        self._update_chromophore_plot()
+        problems = self.library.problems
+        self.library_label.setText("Not read: " + "\n".join(problems) if problems else "")
+        self.library_label.setVisible(bool(problems))
+        self._refresh_baseline()
+
+    # ------------------------------------------------------------------ baselines
+    def _by_hand(self) -> bool:
+        return hasattr(self, "manual_baseline") and self.manual_baseline.isChecked()
+
+    def _typed_baseline(self, row: int) -> Optional[float]:
+        """The number in a baseline cell (0.08 or 0,08), or None when it is not a concentration."""
+        try:
+            v = float(self.chrom_table.item(row, 2).text().strip().replace(",", "."))
+        except ValueError:
+            return None
+        return v if np.isfinite(v) and v >= 0 else None
 
     def _selected_chromophores(self):
+        """Ticked chromophores, and the baselines that differ from the library's (typed ones, or from a settings file)."""
         names, baselines = [], {}
         for r in range(self.chrom_table.rowCount()):
             name = self.chrom_table.item(r, 1).data(Qt.ItemDataRole.UserRole)
-            try:
-                b = float(self.chrom_table.item(r, 2).text())
-            except ValueError:
-                b = self.library.get(name).baseline
-            if b != self.library.get(name).baseline:
-                baselines[name] = b
+            if self._by_hand():
+                b = self._typed_baseline(r)
+                if b is not None and b != self.library.get(name).baseline:
+                    baselines[name] = b
             if self.chrom_table.item(r, 0).checkState() == Qt.CheckState.Checked:
                 names.append(name)
+        if not self._by_hand():
+            baselines = {n: v for n, v in self._config.chromophores.baselines.items() if n not in ("HbO2", "HHb")}
         return names, baselines
+
+    def _baselines_of(self, names) -> np.ndarray:
+        """Baselines in use: typed, calculated from the reference, from the settings file, or typical values."""
+        _, given = self._selected_chromophores()
+        calculated = {} if self._by_hand() else self._calculated
+        return np.array([calculated.get(n, given.get(n, self.library.get(n).baseline)) for n in names], float)
+
+    def _chromophore_edited(self, item):
+        if item.column() == 0 and not self._by_hand():
+            return self._refresh_baseline()
+        if item.column() == 2:
+            self._mark_baselines()
+        self._update_chromophore_plot()
+
+    def _mark_baselines(self):
+        """Cells can be edited only when baselines are set by hand; a cell that is not a number turns red."""
+        from qtpy.QtGui import QBrush, QColor
+
+        t, by_hand = self.chrom_table, self._by_hand()
+        t.blockSignals(True)
+        for r in range(t.rowCount()):
+            cell = t.item(r, 2)
+            bad = by_hand and self._typed_baseline(r) is None
+            cell.setFlags(Qt.ItemFlag.ItemIsEnabled | (Qt.ItemFlag.ItemIsEditable if by_hand else Qt.ItemFlag.NoItemFlags))
+            cell.setForeground(QColor("#ffffff") if bad else QBrush())
+            cell.setBackground(QColor("#c62828") if bad else QBrush())
+            cell.setToolTip("Not a concentration. Enter a number of 0 or more, such as 0.05." if bad else "" if by_hand else
+                            "To change it, tick 'set baselines by hand' under Advanced in tab 3.")
+        t.blockSignals(False)
+
+    def _refresh_baseline(self, results=None):
+        """Calculate the haemoglobin baselines from the reference (or take those of the last fit) and show them."""
+        if not hasattr(self, "manual_baseline"):
+            return
+        self._calculated, note = {}, ("Baselines are set by hand. To calculate HbO2 and HHb from the reference, untick "
+                                  "'set baselines by hand' under Advanced in tab 3.")
+        if not self._by_hand():
+            ref = self.ref_type.currentData()
+            note = "Typical values. HbO2 and HHb will be calculated once data are loaded and a reference is chosen."
+            if ref == "none":
+                note = "Typical values: without a reference they are only the starting point of the fit."
+            elif results is not None and results.baseline_calculated:
+                self._calculated = {n: results.baselines[n] for n in ("HbO2", "HHb")}
+            elif self.data is not None and (ref != "pixel" or self._ref_confirmed):
+                try:
+                    self._calculated = reference_baseline(self.data, self.gather_config())
+                    if not self._calculated:
+                        note = "Typical values (HbO2 and HHb are calculated when both are ticked)."
+                except Exception as e:
+                    note = f"HbO2 and HHb could not be calculated from the reference: {e} Typical values are used."
+            if self._calculated:
+                bo, bh = self._calculated["HbO2"], self._calculated["HHb"]
+                note = (f"Calculated from the reference: HbO2 {1000 * bo:.3g} µM, HHb {1000 * bh:.3g} µM "
+                        f"(StO₂ {100 * bo / (bo + bh):.3g} %). The others are typical values.")
+            t = self.chrom_table
+            t.blockSignals(True)
+            for r in range(t.rowCount()):
+                name = t.item(r, 1).data(Qt.ItemDataRole.UserRole)
+                value = self._baselines_of([name])[0]
+                t.item(r, 2).setText(f"{value:.4g}" if name in self._calculated else f"{value:g}")
+            t.blockSignals(False)
+        self.baseline_label.setText(note)
+        self._mark_baselines()
+        self._update_chromophore_plot()
+
+    def _without_left_out(self, wl: np.ndarray) -> np.ndarray:
+        """The wavelengths that remain after 'Leave out' (tab 3)."""
+        try:
+            intervals = _parse_intervals(self.exclude_edit.text())
+        except ValueError:
+            return wl
+        keep = np.ones(wl.size, bool)
+        for a, b in intervals:
+            keep &= ~((wl >= min(a, b)) & (wl <= max(a, b)))
+        return wl[keep]
 
     def _update_chromophore_plot(self):
         if not hasattr(self, "chrom_plot") or not hasattr(self, "range_lo"):
@@ -884,8 +1059,10 @@ class SpectraFitWidget(QWidget):
             self.chrom_plot.draw()
             return
         wl = self.data.wavelengths if self.data is not None else np.arange(lo, hi + 1, 1.0)
-        wl = wl[(wl >= lo) & (wl <= hi)]
-        if wl.size < 2:
+        wl = self._without_left_out(wl[(wl >= lo) & (wl <= hi)])
+        if wl.size < 3:
+            self.coll_label.setText("Fewer than three wavelengths remain in the fit range.")
+            self.chrom_plot.draw()
             return
         M = absorption_matrix(chroms, wl)
         for k, n in enumerate(names):
@@ -929,8 +1106,7 @@ class SpectraFitWidget(QWidget):
         b = self.fixed_b.value() if mode == "fixed_b" else (self.b0.value() if hasattr(self, "b0") else 1.0)
         if mode == LINEAR_SLOPE_MODEL and hasattr(self, "t_a"):
             held = set(match_names(_parse_names(self.dp1_held.text()), names)[0])
-            _, overrides = self._selected_chromophores()
-            mu_a = M @ np.array([overrides.get(n, c.baseline) for n, c in zip(names, chroms)], float)
+            mu_a = M @ self._baselines_of(names)
             X = cols[0]  # PL·M (M alone while the pathlength cannot be computed)
             slope = (np.ones_like(wl) if pl_missing else PL) * mu_a * np.log(wl / lam0)
             cols = [X[:, [k for k, n in enumerate(names) if n not in held]], slope[:, None]]
@@ -944,7 +1120,8 @@ class SpectraFitWidget(QWidget):
         elif (self.ref_type.currentData() != "none" and mode in REFERENCE_OFFSET_MODES
               and hasattr(self, "ref_offset") and self.ref_offset.isChecked()):
             cols.append(np.ones((wl.size, 1)))
-        lim = detection_limits(np.hstack(cols))
+        design, base_values = np.hstack(cols), self._baselines_of(names)
+        lim = detection_limits(design) if np.all(np.isfinite(design)) else np.full(design.shape[1], np.nan)
         self.chrom_table.blockSignals(True)
         for r in range(self.chrom_table.rowCount()):
             name = self.chrom_table.item(r, 1).data(Qt.ItemDataRole.UserRole)
@@ -965,7 +1142,7 @@ class SpectraFitWidget(QWidget):
                 continue
             col = fitted.index(name)
             item.setText(f"{lim[col]:.2g}")
-            base = chroms[names.index(name)].baseline
+            base = base_values[names.index(name)]
             colour = None
             if base > 0:
                 ratio = lim[col] / base
@@ -982,8 +1159,7 @@ class SpectraFitWidget(QWidget):
         """The pathlength curve (cm) a Beer–Lambert fit would use on these wavelengths, or None when it cannot be
         computed yet (no pathlength file chosen, a table that does not cover the range, baseline tissue that does not
         absorb everywhere)."""
-        _, overrides = self._selected_chromophores()
-        base = np.array([overrides.get(n, c.baseline) for n, c in zip(names, chroms)], float)
+        base = self._baselines_of(names)
         settings = PathlengthSettings(
             mode=self.pl_mode.currentData(), constant=self.pl_const.value(),
             file=self.pl_file.text().strip() or None, jacques_tissue=self.jacques_tissue.currentText(),
@@ -997,9 +1173,7 @@ class SpectraFitWidget(QWidget):
     def _dp1_sensitivities(self, names, chroms, wl, M, lam0, held):
         """Columns of the δ-P1 model's Jacobian at the baseline tissue: pathlength·spectrum for each fitted
         chromophore, then a (if fitted) and b. None when the baseline tissue does not absorb at every wavelength."""
-        _, overrides = self._selected_chromophores()
-        base = np.array([overrides.get(n, c.baseline) for n, c in zip(names, chroms)], float)
-        mu_a = M @ base
+        mu_a = M @ self._baselines_of(names)
         if np.any(~np.isfinite(mu_a)) or np.any(mu_a <= 0):
             return None
         mus = self.t_a.value() * (wl / 500.0) ** (-self.t_b.value())
@@ -1015,9 +1189,11 @@ class SpectraFitWidget(QWidget):
         dlg = AddChromophoreDialog(self)
         if dlg.exec() and dlg.result_path:
             names, baselines = self._selected_chromophores()
-            new = read_chromophore_file(dlg.result_path).name
-            self._refresh_chromophore_table(names + [new], baselines)
-            self.status.setText(f"Added '{new}' to your chromophore library ({dlg.result_path}).")
+            new = read_chromophore_file(dlg.result_path)
+            self._refresh_chromophore_table(names + [new.name], baselines)
+            self.status.setText(f"Added '{new.name}' to your chromophore library: {new.values.size} values between "
+                                f"{new.values.min():.4g} and {new.values.max():.4g}, {new.range[0]:g}–{new.range[1]:g} nm "
+                                f"({dlg.result_path}).")
 
     def _open_user_folder(self):
         from qtpy.QtCore import QUrl
@@ -1046,6 +1222,7 @@ class SpectraFitWidget(QWidget):
         f1.addRow("Fit range", rr)
         self.exclude_edit = QLineEdit()
         self.exclude_edit.setPlaceholderText("e.g. 600-610, 700-705")
+        self.exclude_edit.editingFinished.connect(self._update_chromophore_plot)
         f1.addRow("Leave out (nm)", self.exclude_edit)
         self.mode_combo = _combo([MODE_LABELS[m] for m in MODE_LABELS], list(MODE_LABELS))
         _set_combo_data(self.mode_combo, ModelSettings().mode)
@@ -1126,7 +1303,7 @@ class SpectraFitWidget(QWidget):
                                                               self._update_chromophore_plot()))
         self.pl_file_label = QLabel("File (nm, cm)")
         pf.addRow(self.pl_file_label, self.pl_file_row)
-        self.t_a = _dspin(0, 1e4, 40.8, 1, 3)
+        self.t_a = _dspin(0.001, 1e4, 40.8, 1, 3)  # a tissue without scattering reflects nothing
         self.t_b = _dspin(0, 10, 3.089, 0.05, 3)
         self.t_g = _dspin(0, 0.999, 0.9, 0.01, 3)
         self.t_n = _dspin(1, 2, 1.36, 0.01, 3)
@@ -1183,6 +1360,11 @@ class SpectraFitWidget(QWidget):
         self.abs_offset = QCheckBox("fit a constant offset (no reference, δ-P1 reflectance model)")
         self.abs_offset.setChecked(True)
         af.addRow(self.abs_offset)
+        self.manual_baseline = QCheckBox("set baselines by hand (tab 4)")
+        self.manual_baseline.setToolTip("Normally HbO2 and HHb are calculated from the reference spectrum and the other "
+                                        "baselines are typical tissue values.")
+        self.manual_baseline.toggled.connect(lambda *_: self._refresh_baseline())
+        af.addRow(self.manual_baseline)
         self.solver_method = _combo(["Fast (whole image)", "Exact (scipy, pixel by pixel — slow)"], ["fast", "exact"])
         af.addRow("Solver", self.solver_method)
         self.b_step = _dspin(0.005, 1, 0.05, 0.01, 3)
@@ -1223,34 +1405,32 @@ class SpectraFitWidget(QWidget):
             cfg = self.gather_config()
             names, _ = self._selected_chromophores()
             chroms = [self.library.get(n) for n in names]
-            for n, v in cfg.chromophores.baselines.items():
-                if n in names:
-                    chroms[names.index(n)] = copy.copy(chroms[names.index(n)])
-                    chroms[names.index(n)].baseline = v
             lo, hi = cfg.spectral.range
             wl = self.data.wavelengths if self.data is not None else np.arange(lo, hi + 1, 5.0)
             wl = wl[(wl >= max(lo, common_range(chroms)[0])) & (wl <= min(hi, common_range(chroms)[1]))]
             M = absorption_matrix(chroms, wl)
-            baselines = np.array([c.baseline for c in chroms])
+            self._refresh_baseline()
+            baselines = self._baselines_of(names)
             mode = cfg.pathlength.mode
             curves = []  # (wavelengths, pathlength, label)
             per_pixel = cfg.model.mode == DELTA_P1_MODEL
             info = MODE_LABELS[DELTA_P1_MODEL] + "." if per_pixel else PATHLENGTH_LABELS[mode] + "."
             r = self.results
-            if per_pixel and r is not None and r.pathlength.ndim == 4 \
+            if per_pixel and r is not None and r.problem.is_dp1 \
                     and r.config.model.mode == DELTA_P1_MODEL and self.data is not None:
                 # after a fit: the curves of the fitted pixels
                 steps = self.viewer.dims.current_step
                 frame = int(steps[-3]) if self.data.n_frames > 1 and len(steps) >= 3 else 0
-                frame = min(max(frame, 0), r.pathlength.shape[0] - 1)
-                H, W = r.pathlength.shape[1:3]
+                T, H, W = next(iter(r.maps.values())).shape
+                frame = min(max(frame, 0), T - 1)
                 rr, rc = (int(np.floor(v)) for v in self.data.to_working(self.ref_row.value(), self.ref_col.value()))
                 if 0 <= rr < H and 0 <= rc < W:
-                    curves.append((r.wavelengths, r.pathlength[frame, rr, rc], "reference pixel"))
+                    curves.append((r.wavelengths, r.pixel_pathlength(frame, rr, rc), "reference pixel"))
                 if INSPECTED in self.viewer.layers and len(self.viewer.layers[INSPECTED].data):
                     ir, ic = (int(v) for v in self.viewer.layers[INSPECTED].data[0][-2:])
                     if 0 <= ir < H and 0 <= ic < W:
-                        curves.append((r.wavelengths, r.pathlength[frame, ir, ic], f"pixel row {ir}, col {ic}"))
+                        orow, ocol = (int(v) for v in self.data.to_original(ir, ic))
+                        curves.append((r.wavelengths, r.pixel_pathlength(frame, ir, ic), f"pixel row {orow}, col {ocol}"))
                 info += (" Pathlengths of the last fit, from each pixel's fitted μa and μs′; click a pixel and press "
                          "'Plot pathlength' again to add it.")
             elif per_pixel:
@@ -1286,7 +1466,7 @@ class SpectraFitWidget(QWidget):
         self.fmt = {}
         for k, label in (("npz", ".npz"), ("mat", ".mat"), ("tiff", "TIFF")):
             cb = QCheckBox(label)
-            cb.setChecked(True)
+            cb.setChecked(k == "mat")  # one format is enough: all three hold the same maps
             self.fmt[k] = cb
             fl.addWidget(cb)
         f.addRow("Formats", fr)
@@ -1382,6 +1562,10 @@ class SpectraFitWidget(QWidget):
         except Exception as e:
             return self._error("Settings", e)
         if cfg.reference.type == "pixel" and not self._ref_confirmed:
+            if not self._previous_reference:
+                self.tabs.setCurrentIndex(1)
+                return self._info("Choose the reference pixel first: press 'Pick on image' and click the pixel, or type its "
+                                  "row and column.")
             r, c = cfg.reference.pixel
             ok = QMessageBox.question(self, "Reference pixel", "No reference pixel has been chosen for this image yet.\n\n"
                                       f"Use row {r}, column {c} (the one from the previous image)?\n\n"
@@ -1400,7 +1584,22 @@ class SpectraFitWidget(QWidget):
                 return
         self._stop = False
         self.stop_button.setEnabled(True)
-        self._run_in_thread(self._do_fit, cfg, on_done=self._fitted, label="Fitting")
+        folder = self._output_folder(self.out_edit.text()) if self.autosave.isChecked() else None
+        self._run_in_thread(self._fit_and_save, (cfg, folder, self._formats()), on_done=lambda out: self._fitted(*out),
+                            label="Fitting")
+
+    def _fit_and_save(self, job):
+        """Runs beside the window: the fit and, when wanted, saving its results. A saving problem does not lose the fit."""
+        cfg, folder, formats = job
+        results = self._do_fit(cfg)
+        if folder is None:
+            return results, None, None
+        self._emit(1.0, "Saving the results…")
+        try:
+            results.save(folder, formats)
+        except Exception as e:
+            return results, None, e
+        return results, folder, None
 
     def _do_fit(self, cfg):
         from ..pipeline import run
@@ -1411,7 +1610,7 @@ class SpectraFitWidget(QWidget):
         self._stop = True
         self.status.setText("Stopping…")
 
-    def _fitted(self, results):
+    def _fitted(self, results, folder=None, problem=None):
         self.results = results
         self.stop_button.setEnabled(False)
         self._remove_layers(prefix="SpectraFit map: ")
@@ -1441,22 +1640,20 @@ class SpectraFitWidget(QWidget):
             self._focus_map(first)
         self.notes.setPlainText("\n".join(results.notes))
         msg = f"Fit finished in {results.timing_s:.1f} s."
-        if self.autosave.isChecked():
-            try:
-                folder = self._output_folder()
-                results.save(folder, self._formats())
-                msg += f" Saved to {folder}."
-            except Exception as e:
-                self._error("Saving", e)
+        if folder is not None:
+            msg += f" Saved to {folder}."
+        self._refresh_baseline(results)
         self.status.setText(msg + " Click any pixel to inspect its fit.")
         self.tabs.setCurrentIndex(4)
+        if problem is not None:
+            self._error("Saving", problem)
 
-    def _output_folder(self) -> Path:
-        base = Path(self.out_edit.text()).expanduser()
-        stem = Path(self.data.files[0]).stem if self.data else "results"
+    def _output_folder(self, base) -> Path:
+        """A new time-stamped folder for one result."""
         import time
 
-        return base / f"{stem}_{time.strftime('%Y%m%d_%H%M%S')}"
+        stem = Path(self.data.files[0]).stem if self.data else "results"
+        return fresh_folder(Path(base).expanduser() / f"{stem}_{time.strftime('%Y%m%d_%H%M%S')}")
 
     def _formats(self):
         return [k for k, cb in self.fmt.items() if cb.isChecked()]
@@ -1464,13 +1661,11 @@ class SpectraFitWidget(QWidget):
     def _save_results(self):
         if self.results is None:
             return self._info("Run a fit first.")
-        folder = QFileDialog.getExistingDirectory(self, "Save results into folder", self.out_edit.text())
-        if folder:
-            try:
-                self.results.save(folder, self._formats())
-                self.status.setText(f"Saved to {folder}.")
-            except Exception as e:
-                self._error("Saving", e)
+        base = QFileDialog.getExistingDirectory(self, "Save results into a new folder inside", self.out_edit.text())
+        if base:
+            folder, formats, results = self._output_folder(base), self._formats(), self.results
+            self._run_in_thread(lambda _: results.save(folder, formats), None, label="Saving",
+                                on_done=lambda _: self.status.setText(f"Saved to {folder}."))
 
     def _show_all_chromophores(self):
         if self.results is None:
@@ -1769,7 +1964,8 @@ class SpectraFitWidget(QWidget):
         frame = min(max(frame, 0), self.data.n_frames - 1)
         orow, ocol = self.data.to_original(row, col)
         self._mark_inspected(row, col)
-        where = f"pixel row {int(orow)}, col {int(ocol)}" + (f", frame {frame}" if self.data.n_frames > 1 else "")
+        number = self.data.frame_numbers[frame]
+        where = f"pixel row {int(orow)}, col {int(ocol)}" + (f", frame {number}" if self.data.n_frames > 1 else "")
         if self.results is None:
             self.inspector.show_reflectance(self.data.wavelengths, self.data.cube[frame, row, col], where)
             return
@@ -1857,11 +2053,11 @@ class SpectraFitWidget(QWidget):
             self._points_changed()
 
     # ======================================================================== settings <-> widgets
-    def gather_config(self) -> Config:
-        cfg = copy.deepcopy(self._config)
-        d = cfg.data
-        d.file = self.file_edit.text().strip()
-        if d.file and not any(ch in d.file for ch in "*?["):
+    def _gather_data(self) -> DataSettings:
+        """The settings of tab 1."""
+        d = copy.deepcopy(self._config.data)
+        d.file = self._data_path()
+        if d.file and (Path(d.file).expanduser().exists() or not any(ch in d.file for ch in "*?[")):
             d.file = str(Path(d.file).expanduser().resolve())
         v = self.var_combo.currentData() or self.var_combo.currentText().strip()
         d.variable = v or None
@@ -1877,17 +2073,31 @@ class SpectraFitWidget(QWidget):
         d.normalisation_offset = self._norm_offset
         d.binning = self.binning.value()
         d.crop = list(self._crop) if self._crop else None
-        fr = self.frames_edit.text().replace(";", ",").strip()
-        d.frames = [int(x) for x in fr.split(",") if x.strip()] if fr else None
+        d.frames = _parse_frames(self.frames_edit.text())
+        return d
+
+    def _reference_region(self):
+        """Corners of the drawn reference region in original pixels (or None)."""
+        poly = self._first_shape("Reference region")
+        if poly is not None and self.data is not None:
+            return [list(map(float, self.data.to_original(p[-2], p[-1]))) for p in poly]
+        return getattr(self, "_roi_original", None) if self.data is None else None
+
+    def _fit_regions(self):
+        """Corners of the drawn fit regions in original pixels."""
+        if "Fit region" in self.viewer.layers and self.data is not None:
+            return [[list(map(float, self.data.to_original(q[-2], q[-1]))) for q in shape]
+                    for shape in self.viewer.layers["Fit region"].data]
+        return (getattr(self, "_mask_polys_original", []) or []) if self.data is None else []
+
+    def gather_config(self) -> Config:
+        cfg = copy.deepcopy(self._config)
+        cfg.data = self._gather_data()
 
         r = cfg.reference
         r.type = self.ref_type.currentData()
         r.pixel = [self.ref_row.value(), self.ref_col.value()]
-        poly = self._first_shape("Reference region")
-        if poly is not None and self.data is not None:
-            r.roi = [list(map(float, self.data.to_original(p[-2], p[-1]))) for p in poly]
-        else:
-            r.roi = getattr(self, "_roi_original", None) if self.data is None else None
+        r.roi = self._reference_region()
         r.file = self.ref_file.text().strip() or None
         if r.type == "frame":
             r.frame = [self.ref_f0.value(), self.ref_f1.value() + 1]
@@ -1897,6 +2107,12 @@ class SpectraFitWidget(QWidget):
             r.frame = None
 
         names, baselines = self._selected_chromophores()
+        if self._by_hand():
+            for row in range(self.chrom_table.rowCount()):
+                name = self.chrom_table.item(row, 1).data(Qt.ItemDataRole.UserRole)
+                if name in names and self._typed_baseline(row) is None:
+                    raise ValueError(f"The baseline of {name} in tab 4 is not a concentration: "
+                                     f"'{self.chrom_table.item(row, 2).text()}'.")
         builtin = builtin_dir().resolve()
         plain, extra = [], []
         for n in names:  # chromophores not shipped with the program are referenced by file, so settings travel
@@ -1908,6 +2124,7 @@ class SpectraFitWidget(QWidget):
         cfg.chromophores.names = plain
         cfg.chromophores.extra_files = extra
         cfg.chromophores.baselines = baselines
+        cfg.chromophores.calculated_baseline = not self._by_hand()
 
         cfg.spectral.range = [self.range_lo.value(), self.range_hi.value()]
         cfg.spectral.exclude = _parse_intervals(self.exclude_edit.text())
@@ -1947,11 +2164,7 @@ class SpectraFitWidget(QWidget):
         mk.max_reflectance = self.mask_max.value() if self.mask_max_on.isChecked() else None
         mk.polygons = []
         if self.mask_poly_on.isChecked():
-            if "Fit region" in self.viewer.layers and self.data is not None:
-                for shape in self.viewer.layers["Fit region"].data:
-                    mk.polygons.append([list(map(float, self.data.to_original(q[-2], q[-1]))) for q in shape])
-            elif self.data is None:
-                mk.polygons = getattr(self, "_mask_polys_original", []) or []
+            mk.polygons = self._fit_regions()
             if not mk.polygons:
                 raise ValueError("'Fit only inside' is checked, but no fit region exists. "
                                  "Draw a region or untick it to fit the whole image.")
@@ -1963,8 +2176,8 @@ class SpectraFitWidget(QWidget):
         self._config = copy.deepcopy(cfg)
         d = cfg.data
         self.file_edit.setText(d.file or "")
-        if d.file and Path(d.file).is_file():
-            self._inspect(d.file)
+        self._inspected = None
+        self._path_edited()
         if d.variable:
             if self.var_combo.findData(d.variable) < 0:
                 self.var_combo.addItem(d.variable, d.variable)
@@ -1984,7 +2197,7 @@ class SpectraFitWidget(QWidget):
         self._crop = list(d.crop) if d.crop else None
         self.crop_label.setText("whole image" if not self._crop else
                                 f"rows {self._crop[0]}–{self._crop[1]}, cols {self._crop[2]}–{self._crop[3]}")
-        self.frames_edit.setText(", ".join(map(str, d.frames)) if d.frames else "")
+        self.frames_edit.setText(_format_frames(d.frames))
 
         r = cfg.reference
         self._remove_layers(names=["Reference region", "Fit region"])
@@ -1999,6 +2212,8 @@ class SpectraFitWidget(QWidget):
             self.ref_f1.setValue(int(r.frame[1]) - 1 if len(r.frame) > 1 else int(r.frame[0]))
 
         self._extra_files = list(cfg.chromophores.extra_files)
+        c = cfg.chromophores
+        self.manual_baseline.setChecked(not c.calculated_baseline or "HbO2" in c.baselines or "HHb" in c.baselines)
         self._refresh_chromophore_table(list(cfg.chromophores.names) + self._extra_names(), cfg.chromophores.baselines)
         self.range_lo.setValue(cfg.spectral.range[0])
         self.range_hi.setValue(cfg.spectral.range[1])
@@ -2066,8 +2281,9 @@ class SpectraFitWidget(QWidget):
     def load_settings(self, path: str):
         try:
             cfg = Config.load(path)
+            ChromophoreLibrary(extra_files=cfg.chromophores.extra_files)  # all its spectra must be there …
         except Exception as e:
-            return self._error("Settings file", e)
+            return self._error("Settings file", e)  # … else nothing is changed
         self.apply_config(cfg)
         try:  # the crop, reference and regions in the file belong to its data file: keep them when it is loaded
             self._image_key = _source_key(resolve_files(cfg.data.file))
@@ -2180,7 +2396,10 @@ class SpectraFitWidget(QWidget):
         if wl is not None and 0 <= step < len(wl):
             labels[ax] = "λ " + f"{float(wl[step]):.1f}".rstrip("0").rstrip(".") + " nm"
         if self.viewer.layers[REFLECTANCE].ndim == 4:  # time series: bands, frames, rows, columns
-            labels[ax + 1] = "frame"
+            numbers = self.data.frame_numbers if self.data is not None else []
+            frame = int(self.viewer.dims.current_step[ax + 1])
+            renumbered = frame < len(numbers) and numbers[frame] != frame  # only part of the recording is loaded
+            labels[ax + 1] = f"frame {numbers[frame]}" if renumbered else "frame"
         if tuple(labels) != tuple(self.viewer.dims.axis_labels):
             self.viewer.dims.axis_labels = labels
 
@@ -2343,11 +2562,37 @@ def _parse_names(text: str) -> List[str]:
 
 
 def _parse_intervals(text: str):
+    """'600-610, 700' → [[600, 610], [700, 700]] (nm)."""
     out = []
     for part in text.replace(";", ",").split(","):
         part = part.strip()
         if not part:
             continue
-        a, _, b = part.replace("–", "-").partition("-")
-        out.append([float(a), float(b or a)])
+        m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(?:nm)?\s*(?:[-–]\s*(\d+(?:\.\d+)?)\s*(?:nm)?)?", part)
+        ends = [float(v) for v in m.groups() if v is not None] if m else []
+        if not ends or min(ends) < 100:
+            raise ValueError(f"'Leave out' (tab 3): '{part}' is not a wavelength range. Write ranges like this: "
+                             "600-610, 700-705.")
+        out.append([ends[0], ends[-1]])
     return out
+
+
+def _parse_frames(text: str) -> Optional[List[int]]:
+    """'0-49' → [0, 50], '0-49:2' → [0, 50, 2], '' → None. The last frame is included, as everywhere in the window;
+    the settings file stores [start, stop) as Python does."""
+    if not text.strip():
+        return None
+    m = re.fullmatch(r"\s*(\d+)\s*(?:[-–]\s*(\d+)\s*)?(?::\s*(\d+)\s*)?", text)
+    first, last, step = (int(v) if v else None for v in m.groups()) if m else (None, None, None)
+    if first is None or (last is not None and last < first) or step == 0:
+        raise ValueError(f"'Time frames' (tab 1): '{text.strip()}' is not understood. Write the first and the last frame, "
+                         "for example 0-49, or 0-49:2 for every second one.")
+    return [first, (first if last is None else last) + 1] + ([step] if step else [])
+
+
+def _format_frames(frames: Optional[List[int]]) -> str:
+    if not frames:
+        return ""
+    if len(frames) == 1:
+        return str(frames[0])
+    return f"{frames[0]}-{frames[1] - 1}" + (f":{frames[2]}" if len(frames) > 2 and frames[2] != 1 else "")

@@ -68,9 +68,9 @@ release tag such as `v0.2.0` (a draft release is fine, the tag must match the pa
 attach the files to that release.
 
 Two things differ from a build on a lab computer. The private real-data baseline is not available, so
-`packaging/windows/prepare_ci_baseline.py` writes the simulated example, settings for it (δ-P1
+`packaging/windows/prepare_ci_baseline.py` writes a cube of computed numbers, settings for it (δ-P1
 reflectance model) and the source results in its place; the frozen checks then compare the built
-program with the source on simulated data. The machine has no graphics card, so Mesa (software
+program with the source on those numbers. The machine has no graphics card, so Mesa (software
 OpenGL) is installed system-wide for the GUI checks; it is not part of the application. Record both in
 the release notes.
 

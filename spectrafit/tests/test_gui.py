@@ -11,7 +11,7 @@ napari = pytest.importorskip("napari")
 
 def test_widget_full_workflow(tmp_path, qtbot):
     from spectrafit.napari_plugin.widget import SpectraFitWidget, _set_combo_data
-    from spectrafit.synthetic import make_cube, write_mat
+    from number_cubes import make_cube, write_mat
 
     sim = make_cube(shape=(24, 20), mode="fixed_b", fixed_b=1.2, seed=2, realistic=True)
     mat = write_mat(tmp_path / "cube.mat", sim["cube"], sim["wavelengths"])
@@ -26,17 +26,19 @@ def test_widget_full_workflow(tmp_path, qtbot):
         assert "SpectraFit: colour preview" in viewer.layers
         w.ref_row.setValue(0)
         w.ref_col.setValue(0)
+        w.ref_row.editingFinished.emit()  # row 0, column 0 is confirmed by leaving the field
         _set_combo_data(w.mode_combo, "fixed_b")
         w.fixed_b.setValue(1.2)
         _set_combo_data(w.pl_mode, "constant")
         w.out_edit.setText(str(tmp_path / "out"))
         cfg = w.gather_config()
         assert cfg.reference.pixel == [0, 0] and cfg.model.mode == "fixed_b"
-        w._fitted(w._do_fit(cfg))
+        w._run_fit()  # fits and saves beside the window
+        qtbot.waitUntil(lambda: w._worker is None and w.results is not None, timeout=60000)
         assert "SpectraFit map: HbT" in viewer.layers
         est = w.results.maps["HbO2"][0]
         assert np.nanmax(np.abs(est - sim["HbO2"][0])) < 1e-4
-        assert any((tmp_path / "out").rglob("results.npz"))
+        assert any((tmp_path / "out").rglob("results.mat")) and "Saved to" in w.status.text()
         # settings survive a save/load round trip through the widget
         cfg.save(tmp_path / "s.yaml")
         w2 = SpectraFitWidget(viewer)
@@ -49,7 +51,7 @@ def test_widget_full_workflow(tmp_path, qtbot):
 @pytest.fixture
 def fitted_maps(tmp_path, qtbot):
     from spectrafit.napari_plugin.widget import SpectraFitWidget, _set_combo_data
-    from spectrafit.synthetic import make_cube, write_mat
+    from number_cubes import make_cube, write_mat
 
     sim = make_cube(shape=(12, 12), mode="no_scattering", seed=3, realistic=True)
     mat = write_mat(tmp_path / "cube.mat", sim["cube"], sim["wavelengths"])
@@ -208,7 +210,7 @@ def test_renamed_map_and_reference_survive_grid(fitted_maps):
 def test_reference_marker_pick_and_drag(tmp_path, qtbot):
     """The cross snaps to the pixel it is drawn on, can be dragged, stays above the image after reloading."""
     from spectrafit.napari_plugin.widget import SpectraFitWidget
-    from spectrafit.synthetic import make_cube, write_mat
+    from number_cubes import make_cube, write_mat
 
     sim = make_cube(shape=(40, 40), mode="no_scattering", seed=1, realistic=True)
     mat = write_mat(tmp_path / "cube.mat", sim["cube"], sim["wavelengths"])
@@ -249,7 +251,7 @@ def test_reference_marker_pick_and_drag(tmp_path, qtbot):
 def test_clickable_image_cues(tmp_path, qtbot):
     """Crosshair cursor over the image, hand over the reference cross, yellow square on the inspected pixel."""
     from spectrafit.napari_plugin.widget import INSPECTED, SpectraFitWidget
-    from spectrafit.synthetic import make_cube, write_mat
+    from number_cubes import make_cube, write_mat
 
     sim = make_cube(shape=(40, 40), mode="no_scattering", seed=1, realistic=True)
     mat = write_mat(tmp_path / "cube.mat", sim["cube"], sim["wavelengths"])
@@ -294,7 +296,7 @@ def test_map_list_tick_and_untick(tmp_path, qtbot):
     from qtpy.QtTest import QTest
 
     from spectrafit.napari_plugin.widget import SpectraFitWidget
-    from spectrafit.synthetic import make_cube, write_mat
+    from number_cubes import make_cube, write_mat
 
     sim = make_cube(shape=(20, 20), mode="no_scattering", seed=1, realistic=True)
     mat = write_mat(tmp_path / "cube.mat", sim["cube"], sim["wavelengths"])
@@ -347,7 +349,7 @@ def test_new_image_starts_clean(tmp_path, qtbot, monkeypatch):
     from qtpy.QtWidgets import QMessageBox
 
     from spectrafit.napari_plugin.widget import INSPECTED, SpectraFitWidget
-    from spectrafit.synthetic import make_cube, write_envi, write_mat
+    from number_cubes import make_cube, write_envi, write_mat
 
     a = make_cube(shape=(20, 20), mode="no_scattering", seed=1, realistic=True)
     b = make_cube(shape=(16, 18), mode="no_scattering", seed=2, realistic=True)
@@ -416,11 +418,11 @@ def test_error_maps_not_listed_and_pathlength_plot(tmp_path, qtbot):
     from qtpy.QtCore import Qt
 
     from spectrafit.napari_plugin.widget import INSPECTED, SpectraFitWidget, _set_combo_data
-    from spectrafit.synthetic import make_cube, write_mat
+    from number_cubes import make_cube, write_mat
 
-    sim = make_cube(shape=(24, 24), mode="no_scattering", seed=3, realistic=True, pattern="tissue")
+    sim = make_cube(shape=(24, 24), mode="no_scattering", seed=3, realistic=True)
     mat = write_mat(tmp_path / "t.mat", sim["cube"], sim["wavelengths"])
-    r, c = (int(v) for v in sim["reference_pixel"])
+    r, c = 0, 0
     viewer = napari.Viewer(show=False)
     try:
         w = SpectraFitWidget(viewer)
@@ -452,7 +454,7 @@ def test_error_maps_not_listed_and_pathlength_plot(tmp_path, qtbot):
         labels = [l.get_label() for l in w.inspector.plot.ax.get_lines()]
         assert labels == ["reference pixel", "pixel row 5, col 7"]
         y = w.inspector.plot.ax.get_lines()[1].get_ydata()
-        assert np.allclose(y, w.results.pathlength[0, 5, 7])
+        assert np.allclose(y, w.results.pixel_pathlength(0, 5, 7))
         assert not np.allclose(y, w.inspector.plot.ax.get_lines()[0].get_ydata())  # pixels differ
 
         fit = w.results.pixel_fit(w.data, 0, 5, 7)  # the inspector's fit and its components
@@ -490,7 +492,7 @@ def test_band_slider_shows_reflectance_and_wavelength(fitted_maps):
 
 def test_band_slider_time_series_and_grid(tmp_path, qtbot):
     from spectrafit.napari_plugin.widget import REFLECTANCE, SpectraFitWidget
-    from spectrafit.synthetic import make_cube, write_mat
+    from number_cubes import make_cube, write_mat
 
     sim = make_cube(shape=(8, 8), mode="no_scattering", n_frames=3, seed=5)
     mat = write_mat(tmp_path / "ts.mat", sim["cube"], sim["wavelengths"])

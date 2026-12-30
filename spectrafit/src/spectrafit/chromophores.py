@@ -39,6 +39,8 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from .textdata import read_text, two_columns
+
 LN10 = math.log(10.0)
 
 UNITS = {
@@ -54,6 +56,10 @@ UNIT_DESCRIPTIONS = {
     "mua_per_mM_cm": "Specific absorption coefficient, natural log [cm⁻¹ mM⁻¹]",
     "mua_per_cm": "Absorption coefficient of the pure substance [cm⁻¹] (concentration = volume fraction)",
 }
+
+RESERVED_NAMES = ("a", "b", "delta_a", "delta_b", "offset", "HbT", "StO2", "diffCCO", "residual_rms", "flag",
+                  "converged", "at_bound", "wavelengths", "file")
+"""Names of other result maps or saved variables: a chromophore of that name would replace them, or be replaced."""
 
 DEFAULT_SET = ["HbO2", "HHb", "oxCCO", "redCCO", "water", "fat"]
 
@@ -117,23 +123,12 @@ def read_chromophore_file(path: str | Path, **overrides) -> Chromophore:
     """Read a chromophore file (header lines + two columns, comma/space/tab separated)."""
     path = Path(path)
     meta: Dict[str, str] = {}
-    rows: List[tuple] = []
-    with path.open("r", encoding="utf-8-sig") as fh:
-        for line in fh:
-            s = line.strip()
-            if not s:
-                continue
-            if s.startswith("#") or s.startswith("%"):
-                body = s.lstrip("#%").strip()
-                if ":" in body:
-                    k, v = body.split(":", 1)
-                    meta[k.strip().lower()] = v.strip()
-                continue
-            parts = s.replace(",", " ").replace(";", " ").split()
-            try:
-                rows.append((float(parts[0]), float(parts[1])))
-            except (ValueError, IndexError):
-                continue  # column header such as "wavelength_nm,value"
+    lines = read_text(path).splitlines()
+    for s in (line.strip() for line in lines):
+        if s.startswith(("#", "%")) and ":" in s:
+            k, v = s.lstrip("#%").split(":", 1)
+            meta[k.strip().lower()] = v.strip()
+    rows = two_columns(lines, path.name)
     if not rows:
         raise ValueError(f"No numeric data found in {path}")
     data = np.array(rows)
@@ -148,7 +143,7 @@ def read_chromophore_file(path: str | Path, **overrides) -> Chromophore:
         wavelengths=data[:, 0],
         values=data[:, 1],
         unit=meta["unit"],
-        baseline=float(meta.get("baseline", 0.0) or 0.0),
+        baseline=float(str(meta.get("baseline") or 0.0).replace(",", ".")),
         source=meta.get("source", ""),
         concentration_unit=meta.get("concentration_unit", ""),
         path=str(path),
@@ -166,7 +161,7 @@ def write_chromophore_file(chrom: Chromophore, path: str | Path) -> Path:
             fh.write(f"# source: {chrom.source}\n")
         fh.write("wavelength_nm,value\n")
         for w, v in zip(chrom.wavelengths, chrom.values):
-            fh.write(f"{w:g},{v:.8g}\n")
+            fh.write(f"{w:.12g},{v:.15g}\n")
     return path
 
 
@@ -181,24 +176,51 @@ def user_dir() -> Path:
     return app_home() / "chromophores"
 
 
+def reserved_name(name: str) -> bool:
+    """Is this the name of another result map (in upper or lower case)?"""
+    n = name.strip().casefold()
+    return n in {r.casefold() for r in RESERVED_NAMES} or n.startswith("se_")
+
+
 class ChromophoreLibrary:
-    """All chromophores known to the program: built-in ones, the user's folder, and extra files."""
+    """All chromophores known to the program: built-in ones, the user's folder, and extra files.
+
+    A file in the user's folder that cannot be read is skipped and listed in `problems`, so that one bad file does
+    not stop the program. A file named in the settings (`extra_files`) must be readable.
+    """
 
     def __init__(self, extra_files: Iterable[str | Path] = (), include_user_dir: bool = True):
         self.items: Dict[str, Chromophore] = {}
+        self.problems: List[str] = []
+        """One line for every file of the user's folder that was skipped."""
         for f in sorted(builtin_dir().glob("*.csv")):
             self.add(read_chromophore_file(f))
+        self.builtin_names = tuple(self.items)
         if include_user_dir:
             from .paths import chromophore_dirs
 
             for folder in chromophore_dirs():
                 for f in sorted(folder.glob("*.csv")) + sorted(folder.glob("*.txt")):
-                    self.add(read_chromophore_file(f))
+                    if f.name.startswith("."):
+                        continue
+                    try:
+                        self.add(read_chromophore_file(f))
+                    except (ValueError, OSError) as e:
+                        self.problems.append(f"{f.name} in {folder} was skipped: {e}")
         for f in extra_files:
+            if not Path(f).is_file():
+                raise ValueError(f"The chromophore file {f} was not found. Put {Path(str(f)).name} into the folder of the "
+                                 "settings file, or add the chromophore again in tab 4.")
             self.add(read_chromophore_file(f))
 
     def add(self, chrom: Chromophore) -> None:
         self.items[chrom.name] = chrom  # later sources override earlier ones
+
+    def replaces_builtin(self, name: str) -> bool:
+        """Does a file of the user take the place of a built-in spectrum of this name?"""
+        c = self.items.get(name)
+        return (name in self.builtin_names and c is not None and c.path is not None
+                and builtin_dir().resolve() not in Path(c.path).resolve().parents)
 
     def names(self) -> List[str]:
         builtin_order = DEFAULT_SET + ["oxCytb", "redCytb", "oxCytc", "redCytc"]
@@ -207,7 +229,7 @@ class ChromophoreLibrary:
 
     def get(self, name: str) -> Chromophore:
         if name not in self.items:
-            raise KeyError(f"Unknown chromophore '{name}'. Available: {', '.join(self.names())}")
+            raise ValueError(f"Unknown chromophore '{name}'. Available: {', '.join(self.names())}")
         return self.items[name]
 
     def __contains__(self, name: str) -> bool:
