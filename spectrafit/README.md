@@ -229,7 +229,7 @@ Paths in a settings file are relative to the file. Pixel coordinates are [row, c
 
 ---
 
-## 6. For developers: relation to the research code
+## 6. <details><summary>For developers: relation to the research code</summary>
 
 The application implements its forward model in `spectrafit.model.Problem.predict()`. The original `src/scattering_model/scatter.py` / `compute_delta_A()` is only an optional validation reference: when that research file is present, a test compares the two implementations (`tests/test_core.py::test_matches_research_code_model`). The application does not import or require it. The δ-P1 and Jacques formulas were converted from the sympy pickles into plain NumPy (`_pathlength_formulas.py`) and checked to give identical values, so sympy and pickle files are no longer needed. The δ-P1 reflectance itself is in `spectrafit.dp1`: Carp et al.'s α + β written over one denominator, which removes the removable singularity of the original form (where μeff equals μt*). The tissue-baseline δ-P1 pathlength now uses it too; a test checks it against the research code's formula (`test_dp1_reflectance_matches_paper_and_research_pathlength`). Differences:
 
@@ -251,3 +251,4 @@ Run the tests with `pip install -e ".[gui,test]" pytest-qt` and `python -m pytes
 **User guide and screenshot.** Edit only this `README.md`. Then run `python tools/build_guide.py`, which writes `README.html` (the guide in the release zip, which opens with a double-click) and the identical `src/spectrafit/data/README.html` shipped inside installed packages. A test fails if either copy is out of date. `python tools/make_screenshot.py --data FILE --ref ROW COL --credit "…"` remakes `docs/screenshot.png` from a recording; `--credit` is the note shown on the picture. `README.md`, `docs/`, `tools/` and `tests/` are left out of the release zip (`.gitattributes`).
 
 **Windows application.** How the Windows installer and portable ZIP are built and checked is described in the [Windows packaging guide](https://github.com/HyperProbe/SpectraFit/blob/main/spectrafit/packaging/windows/README.md).
+</details>
