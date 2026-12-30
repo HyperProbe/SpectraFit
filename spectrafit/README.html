@@ -51,16 +51,13 @@ hr { border: none; border-top: 1px solid var(--line); margin: 2em 0; }
 <li>The <code>spectrafit</code> command in the Terminal (if <code>~/.local/bin</code> is on your PATH).</li>
 </ul>
 <p>To remove it: <code>bash uninstall.sh</code> in the same folder.</p>
-<details><summary>Alternative for people who already use conda or pip</summary>
-
-
+<details>
+<summary>Alternative for people who already use conda or pip</summary>
 <pre><code class="language-bash">pip install &quot;./spectrafit[gui]&quot;      # from the repository root, or &quot;.&quot; inside this folder
 spectrafit                            # opens the program
 </code></pre>
-
-SpectraFit also appears in napari under *Plugins → SpectraFit*.
+<p>SpectraFit also appears in napari under <em>Plugins → SpectraFit</em>.</p>
 </details>
-
 <p><strong>Windows</strong> (Windows 10 or 11, 64-bit)</p>
 <p>For a short guide to installation and your first analysis, see <a href="https://github.com/HyperProbe/SpectraFit/blob/main/spectrafit/README-Windows.md">SpectraFit for Windows</a> (online). No coding is needed.</p>
 <ol>
@@ -72,13 +69,14 @@ SpectraFit also appears in napari under *Plugins → SpectraFit*.
 <p>To remove it: <em>Settings → Apps → Installed apps → SpectraFit → Uninstall</em>. Your results and any chromophores you added are kept. Close SpectraFit before updating or removing it.</p>
 <p>If SpectraFit does not start, a message tells you where its log file is. Please <a href="https://github.com/HyperProbe/SpectraFit/issues">report the problem</a> and attach that file.</p>
 <p><strong>Without installing (portable version).</strong> Download <code>SpectraFit-&lt;version&gt;-windows-x64.zip</code> instead. Right-click it → <em>Extract All…</em> and choose a short folder such as <code>C:\SpectraFit</code> (very long folder paths can make the extraction fail). Then double-click <code>SpectraFit.exe</code> in that folder. Keep the <code>_internal</code> folder next to it.</p>
-<details><summary>For people who program</summary>
-
-* The command-line program is `SpectraFit-cli.exe`, in `%LOCALAPPDATA%\Programs\SpectraFit` (or in the portable folder). Use it wherever this guide says `spectrafit`.
-* From source, in a Python 3.12 environment: `pip install "./spectrafit[gui]"` from the repository root. `spectrafit-gui` opens the program without a console window; `spectrafit gui` opens it from a console.
-* Added chromophores are saved in `%LOCALAPPDATA%\SpectraFit\chromophores`; chromophores in the older location `~/.spectrafit/chromophores` are still read, and a file with the same name in the new folder takes precedence. The log is `%LOCALAPPDATA%\SpectraFit\logs\spectrafit.log`. The environment variable `SPECTRAFIT_HOME` moves this folder, on all platforms.
+<details>
+<summary>For people who program</summary>
+<ul>
+<li>The command-line program is <code>SpectraFit-cli.exe</code>, in <code>%LOCALAPPDATA%\Programs\SpectraFit</code> (or in the portable folder). Use it wherever this guide says <code>spectrafit</code>.</li>
+<li>From source, in a Python 3.12 environment: <code>pip install "./spectrafit[gui]"</code> from the repository root. <code>spectrafit-gui</code> opens the program without a console window; <code>spectrafit gui</code> opens it from a console.</li>
+<li>Added chromophores are saved in <code>%LOCALAPPDATA%\SpectraFit\chromophores</code>; chromophores in the older location <code>~/.spectrafit/chromophores</code> are still read, and a file with the same name in the new folder takes precedence. The log is <code>%LOCALAPPDATA%\SpectraFit\logs\spectrafit.log</code>. The environment variable <code>SPECTRAFIT_HOME</code> moves this folder, on all platforms.</li>
+</ul>
 </details>
-
 <h2 id="2-using-the-program">2. Using the program</h2>
 <p>The panel on the right has five tabs, used in order (the <strong>User guide</strong> button above them opens this guide). Click any pixel in the image at any time: the <strong>Fit inspector</strong> plots its spectrum, or after a fit the measured and fitted attenuation with each chromophore's contribution (for the δ-P1 reflectance model: the attenuation each causes on its own; these do not add up to the fit). Over the image the mouse pointer becomes a crosshair, and a small yellow square marks the pixel being inspected (zoom in and it frames exactly that pixel).</p>
 <h3 id="tab-1-data">Tab 1 · Data</h3>
@@ -355,7 +353,8 @@ spectrafit chromophores             # list available chromophores
 <li><strong>Speed</strong> for 512×512 pixels (2048² binned 4×): linear models take under 1 s. <em>a and b free</em> takes about 70 s on one core plus about 60 s for the a₀/b₀ grid search (skip it by entering a₀, b₀); both run on several cores, which on two cores halves the time and on an 8-core laptop should cut it 4–6 times. The δ-P1 reflectance model takes about a third of the time of <em>a and b free</em> and needs no grid search. Reading a 2 GB 2048×2048×127 file with binning takes a few seconds and about 0.4 GB of memory.</li>
 </ul>
 <hr>
-<h2 id="6-for-developers-relation-to-the-research-code">6. For developers: relation to the research code</h2>
+<details>
+<summary><strong>6. For developers: relation to the research code</strong></summary>
 <p>The application implements its forward model in <code>spectrafit.model.Problem.predict()</code>. The original <code>src/scattering_model/scatter.py</code> / <code>compute_delta_A()</code> is only an optional validation reference: when that research file is present, a test compares the two implementations (<code>tests/test_core.py::test_matches_research_code_model</code>). The application does not import or require it. The δ-P1 and Jacques formulas were converted from the sympy pickles into plain NumPy (<code>_pathlength_formulas.py</code>) and checked to give identical values, so sympy and pickle files are no longer needed. The δ-P1 reflectance itself is in <code>spectrafit.dp1</code>: Carp et al.'s α + β written over one denominator, which removes the removable singularity of the original form (where μeff equals μt*). The tissue-baseline δ-P1 pathlength now uses it too; a test checks it against the research code's formula (<code>test_dp1_reflectance_matches_paper_and_research_pathlength</code>). Differences:</p>
 <ul>
 <li><strong>Solver.</strong> The free-scattering fit scans b on a grid, refines it per pixel (golden section, then Gauss–Newton), and solves the linear part exactly with bounds for every b. This gives the global optimum in b on the grid instead of scipy's local optimum from (a₀, b₀). On noisy test data its residual is never larger than scipy's. The scipy pixel-by-pixel solver is still available as <em>Exact</em>.</li>
@@ -373,5 +372,6 @@ spectrafit chromophores             # list available chromophores
 <p>Run the tests with <code>pip install -e ".[gui,test]" pytest-qt</code> and <code>python -m pytest</code> (on a Linux server without a screen: <code>xvfb-run -a python -m pytest</code>).</p>
 <p><strong>User guide and screenshot.</strong> Edit only this <code>README.md</code>. Then run <code>python tools/build_guide.py</code>, which writes <code>README.html</code> (the guide in the release zip, which opens with a double-click) and the identical <code>src/spectrafit/data/README.html</code> shipped inside installed packages. A test fails if either copy is out of date. <code>python tools/make_screenshot.py --data FILE --ref ROW COL --credit "…"</code> remakes <code>docs/screenshot.png</code> from a recording; <code>--credit</code> is the note shown on the picture. <code>README.md</code>, <code>docs/</code>, <code>tools/</code> and <code>tests/</code> are left out of the release zip (<code>.gitattributes</code>).</p>
 <p><strong>Windows application.</strong> How the Windows installer and portable ZIP are built and checked is described in the <a href="https://github.com/HyperProbe/SpectraFit/blob/main/spectrafit/packaging/windows/README.md">Windows packaging guide</a>.</p>
+</details>
 </body>
 </html>

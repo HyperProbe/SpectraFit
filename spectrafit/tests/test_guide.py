@@ -1,6 +1,7 @@
 """README.html (the user guide in the release zip) must match README.md."""
 
 import importlib.util
+import re
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,16 @@ def test_readme_html_is_up_to_date():
     current = (ROOT / "README.html").read_text(encoding="utf-8")
     assert current == mod.build(), "README.html is out of date: run  python tools/build_guide.py"
     assert (ROOT / "src" / "spectrafit" / "data" / "README.html").read_text(encoding="utf-8") == current
+
+
+def test_folded_sections_are_formatted():
+    """Text inside <details> must not show Markdown signs such as ** or `."""
+    html = (ROOT / "README.html").read_text(encoding="utf-8")
+    folded = re.findall(r"<details>(.*?)</details>", html, re.S)
+    assert len(folded) == (ROOT / "README.md").read_text(encoding="utf-8").count("<details>")
+    for part in folded:
+        text = re.sub(r"<(pre|code)\b.*?</\1>", "", part, flags=re.S)
+        assert "**" not in text and "`" not in text and "](" not in text
 
 
 def test_guide_is_found_from_the_source_folder():

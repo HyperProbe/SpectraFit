@@ -63,8 +63,9 @@ def build() -> str:
     sys.path.insert(0, str(ROOT / "src"))
     from spectrafit import __version__
 
-    text = SOURCE.read_text(encoding="utf-8")
-    body = markdown.markdown(text, extensions=["tables", "fenced_code", "sane_lists", "toc"],
+    # GitHub formats the text inside <details>; Python-Markdown does so only where the tag asks for it
+    text = SOURCE.read_text(encoding="utf-8").replace("<details>", '<details markdown="1">')
+    body = markdown.markdown(text, extensions=["tables", "fenced_code", "sane_lists", "toc", "md_in_html"],
                              output_format="html")
     body = _embed_images(body)
     # the version under the title, so people can tell which guide they have
