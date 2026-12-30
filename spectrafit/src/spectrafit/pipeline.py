@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import re
@@ -14,8 +15,8 @@ from typing import Callable, Dict, List, Optional
 import numpy as np
 
 from . import __version__
-from .chromophores import (ChromophoreLibrary, absorption_matrix, collinearity_report, common_range,
-                           match_names, read_chromophore_file)
+from .chromophores import (Chromophore, ChromophoreLibrary, absorption_matrix, builtin_dir, collinearity_report,
+                           common_range, match_names, read_chromophore_file, reserved_name, write_chromophore_file)
 from . import dp1
 from .config import DELTA_P1_MODEL, Config
 from .io import HyperspectralData, load_data
@@ -44,8 +45,8 @@ class Results:
     chromophores: List[str]
     M: np.ndarray
     pathlength: np.ndarray
-    """(W_fit,) shared by all pixels, or (T, H, W, W_fit) per pixel for the δ-P1 reflectance model
-    (NaN where a pixel was not fitted)."""
+    """(W_fit,) the curve shared by all pixels; for the δ-P1 reflectance model the mean over the fitted pixels
+    (`pixel_pathlength` gives the curve of one pixel)."""
     problem: Problem
     reference: Reference
     a0: float = 0.0
@@ -54,10 +55,29 @@ class Results:
     notes: List[str] = field(default_factory=list)
     timing_s: float = 0.0
     grid: Optional[dict] = None
+    frame_numbers: List[int] = field(default_factory=list)
+    """Number of every frame in the original recording."""
+    baselines: Dict[str, float] = field(default_factory=dict)
+    """Baseline concentrations used in this run."""
+    baseline_calculated: bool = False
+    """The HbO2 and HHb baselines were calculated from the reference."""
+    own_spectra: List[Chromophore] = field(default_factory=list)
+    """Spectra used in the fit that are not shipped with the program."""
 
     @property
     def absolute(self) -> bool:
         return self.problem.absolute
+
+    def pixel_pathlength(self, frame: int, row: int, col: int) -> np.ndarray:
+        """Pathlength curve (W_fit,) of one pixel in cm; NaN where the pixel was not fitted."""
+        p = self.problem
+        if not p.is_dp1:
+            return self.pathlength
+        beta = np.array([[self.maps[n][frame, row, col] for n in p.linear_names()]], float)
+        b = np.array([self.maps["b"][frame, row, col]], float)
+        if not (np.all(np.isfinite(beta)) and np.isfinite(b[0])):
+            return np.full(self.wavelengths.size, np.nan)
+        return dp1.pathlength(*p.pixel_optics(beta, b), p.g, p.boundary_k)[0]
 
     def pixel_fit(self, data: HyperspectralData, frame: int, row: int, col: int) -> Optional[dict]:
         """Measured and modelled attenuation of one pixel, with each component, for the inspector."""
@@ -69,7 +89,7 @@ class Results:
         beta = np.array([self.maps[n][frame, row, col] for n in names])
         if not np.all(np.isfinite(beta)):
             return {"wavelengths": self.wavelengths, "measured": y, "fitted": None, "components": {}}
-        PL = self.pathlength if self.pathlength.ndim == 1 else self.pathlength[frame, row, col]
+        PL = self.pathlength
         b = self.maps["b"][frame, row, col] if "b" in self.maps and self.problem.fits_b else None
         fitted = self.problem.predict(beta[None], PL, b)[0]
         p = self.problem
@@ -95,12 +115,15 @@ class Results:
 
     # ------------------------------------------------------------------ export
     def save(self, folder: str | Path | None = None, formats=None) -> List[Path]:
+        """Write the results into `folder`. Files of an earlier result in the same folder are replaced; those that
+        this result does not have (maps of other chromophores, other formats) are removed, so results never mix."""
         folder = Path(folder or self.config.output.folder)
         folder.mkdir(parents=True, exist_ok=True)
-        formats = formats or self.config.output.formats
+        formats = self.config.output.formats if formats is None else formats
+        _remove_earlier_result(folder)
         written: List[Path] = []
-        safe = {k: _safe_name(k) for k in self.maps}
-        written.append(self.config.save(folder / "settings.yaml"))
+        safe = _file_names(self.maps)
+        written += self._save_settings(folder)
         meta = {
             "spectrafit_version": __version__,
             "created": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -114,17 +137,18 @@ class Results:
                            if self.problem.is_dp1 else self.config.pathlength.mode),
             "collinearity": self.collinearity,
             "notes": self.notes,
+            "baselines": self.baselines,
+            "haemoglobin_baseline": "calculated from the reference" if self.baseline_calculated else "typical or given values",
+            "frames": self._frame_numbers(),
             "maps": {safe[k]: self.labels.get(k, k) for k in self.maps},
             "run_time_s": round(self.timing_s, 2),
         }
         p = folder / "fit_info.json"
         p.write_text(json.dumps(meta, indent=2, default=_json_default), encoding="utf-8")
         written.append(p)
-        pl = self.pathlength if self.pathlength.ndim == 1 else np.nanmean(
-            self.pathlength.reshape(-1, self.pathlength.shape[-1]), axis=0)
         p = folder / "pathlength_used.csv"
-        np.savetxt(p, np.column_stack([self.wavelengths, pl]), delimiter=",",
-                   header="wavelength_nm,pathlength_cm" + ("" if self.pathlength.ndim == 1 else " (mean over fitted pixels)"),
+        np.savetxt(p, np.column_stack([self.wavelengths, self.pathlength]), delimiter=",",
+                   header="wavelength_nm,pathlength_cm" + (" (mean over fitted pixels)" if self.problem.is_dp1 else ""),
                    comments="")
         written.append(p)
         written.append(self._summary_csv(folder / "summary.csv"))
@@ -154,8 +178,27 @@ class Results:
                 written.append(p)
         return written
 
+    def _frame_numbers(self) -> List[int]:
+        n = next(iter(self.maps.values())).shape[0]
+        return [int(v) for v in self.frame_numbers] if len(self.frame_numbers) == n else list(range(n))
+
+    def _save_settings(self, folder: Path) -> List[Path]:
+        """settings.yaml. Spectra that are not shipped with the program are saved next to it, in the folder
+        'chromophores', and named by that relative path: the result folder can be repeated on any computer."""
+        cfg, written = self.config, []
+        if self.own_spectra:
+            cfg = copy.deepcopy(cfg)
+            own = [c.name for c in self.own_spectra]
+            files = _file_names(own)
+            for c in self.own_spectra:
+                written.append(write_chromophore_file(c, folder / "chromophores" / f"{files[c.name]}.csv"))
+            cfg.chromophores.extra_files = [f"chromophores/{files[n]}.csv" for n in own]
+            cfg.chromophores.names = [n for n in cfg.chromophores.names if n not in own]
+        return [cfg.save(folder / "settings.yaml"), *written]
+
     def _summary_csv(self, path: Path) -> Path:
         lines = ["map,label,frame,mean,std,median,p05,p95,n_pixels"]
+        numbers = self._frame_numbers()
         for k, v in self.maps.items():
             if v.dtype == bool:
                 continue
@@ -164,7 +207,7 @@ class Results:
                 if x.size == 0:
                     continue
                 q = np.percentile(x, [5, 50, 95])
-                lines.append(f"{k},\"{self.labels.get(k, k)}\",{t},{x.mean():.6g},{x.std():.6g},"
+                lines.append(f"{k},\"{self.labels.get(k, k)}\",{numbers[t]},{x.mean():.6g},{x.std():.6g},"
                              f"{q[1]:.6g},{q[0]:.6g},{q[2]:.6g},{x.size}")
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return path
@@ -172,7 +215,52 @@ class Results:
 
 def _safe_name(k: str) -> str:
     s = re.sub(r"\W", "_", k)
-    return s if s and not s[0].isdigit() else f"m_{s}"
+    return s if s and s[0].isalpha() else f"m_{s.lstrip('_')}"  # MATLAB names start with a letter
+
+
+def _file_names(names) -> Dict[str, str]:
+    """A name for files and MATLAB/Python variables for each map; no two are equal, also where capitals do not count."""
+    out: Dict[str, str] = {}
+    taken = set()
+    for n in names:
+        base = _safe_name(n)
+        s, i = base, 2
+        while s.casefold() in taken:
+            s, i = f"{base}_{i}", i + 1
+        taken.add(s.casefold())
+        out[n] = s
+    return out
+
+
+def has_result(folder: str | Path) -> bool:
+    """Does this folder already hold a saved result?"""
+    return any((Path(folder) / n).exists() for n in ("fit_info.json", "summary.csv", "results.npz", "results.mat"))
+
+
+def fresh_folder(folder: str | Path) -> Path:
+    """The folder itself, or a new time-stamped one next to it when it already holds a result."""
+    folder = Path(folder)
+    if not has_result(folder):
+        return folder
+    base = folder.with_name(f"{folder.name}_{time.strftime('%Y%m%d_%H%M%S')}")
+    new, i = base, 2
+    while new.exists():
+        new, i = base.with_name(f"{base.name}_{i}"), i + 1
+    return new
+
+
+def _remove_earlier_result(folder: Path) -> None:
+    """Delete the files of an earlier result in this folder. Only files that result lists as its own are touched."""
+    try:
+        info = json.loads((folder / "fit_info.json").read_text(encoding="utf-8"))
+        maps = list(info["maps"]) if "spectrafit_version" in info else []
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    for p in [folder / "results.npz", folder / "results.mat", *(folder / "tiff" / f"{m}.tif" for m in maps)]:
+        try:
+            p.unlink()
+        except OSError:
+            pass
 
 
 def _json_default(o):
@@ -238,13 +326,11 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
     notes: List[str] = list(data.notes)
 
     # ---- chromophores and wavelengths
-    lib = ChromophoreLibrary(extra_files=cfg.chromophores.extra_files)
-    extra_names = [read_chromophore_file(f).name for f in cfg.chromophores.extra_files]
-    names = list(dict.fromkeys(list(cfg.chromophores.names) + extra_names))
-    chroms = [lib.get(n) for n in names]
-    for n, v in cfg.chromophores.baselines.items():
-        if n in names:
-            chroms[names.index(n)].baseline = float(v)
+    names, chroms, lib = _selected_spectra(cfg)
+    notes += [f"Warning: {p}" for p in lib.problems]
+    notes += [f"Note: the spectrum of {n} comes from your file {lib.get(n).path}, not from the program."
+              for n in names if lib.replaces_builtin(n)]
+    own_spectra = [copy.copy(c) for c in chroms if c.path and builtin_dir().resolve() not in Path(c.path).resolve().parents]
     band_idx, wl_notes = select_wavelengths(data.wavelengths, cfg.spectral, common_range(chroms))
     notes += wl_notes
     wl = data.wavelengths[band_idx]
@@ -254,7 +340,7 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
         a, b, s = coll["most_similar"]
         notes.append(f"Warning: spectra are hard to separate in this range (condition number "
                      f"{coll['condition_number']:.3g}; {a} and {b} similarity {s:.3f}). Results for them may be unreliable.")
-    baselines = np.array([c.baseline for c in chroms])
+    baselines = _given_baselines(cfg, names, chroms)
 
     # ---- reference, attenuation, mask
     reference = build_reference(data, cfg.reference)
@@ -266,6 +352,19 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
         mask &= data.valid_pixels[f0:f1].all(axis=0)[None]
     if not mask.any():
         raise ValueError("No valid pixels remain inside the fit region and reflectance limits.")
+    calculated = False
+    if uses_calculated_baseline(cfg, names):
+        try:
+            baselines = _calculate_baseline(cfg, _reference_reflectance(data, reference, mask, band_idx), wl, M, names, baselines)
+            calculated = True
+            bo, bh = baselines[names.index("HbO2")], baselines[names.index("HHb")]
+            notes.append(f"Haemoglobin baseline calculated from the reference: HbO2 = {1000 * bo:.3g} µM, HHb = {1000 * bh:.3g} µM "
+                         f"(total {1000 * (bo + bh):.3g} µM, StO₂ {100 * bo / (bo + bh):.3g} %). The total depends on the "
+                         "assumed scattering; StO₂ hardly does.")
+        except ValueError as e:
+            notes.append(f"Warning: the haemoglobin baseline could not be calculated from the reference: {e} Typical "
+                         f"values are used instead (HbO2 = {1000 * baselines[names.index('HbO2')]:.3g} µM, "
+                         f"HHb = {1000 * baselines[names.index('HHb')]:.3g} µM), and StO₂ depends on them.")
     if reference.type == "frame":
         notes.append("Time series: frames used as the reference are fitted too (they give ΔA ≈ 0).")
     T, H, W, Wf = y_img.shape
@@ -344,8 +443,8 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
     res = fit(problem, y, PL, method=s.method, b_step=s.b_step, chunk_size=s.chunk_size, executor=pool,
               max_iterations=s.max_iterations, progress=lambda f, msg: report(0.40 + 0.55 * f, msg))
     if dp1_model:
-        report(0.96, "Computing the pathlength of every pixel")
-        PL_out = _dp1_pathlengths(problem, res, (T, H, W), s.chunk_size)
+        report(0.96, "Computing the mean pathlength")
+        PL_out = _dp1_mean_pathlength(problem, res, s.chunk_size)
         notes += _dp1_scale_warning(problem, res)
     else:
         PL_out = PL
@@ -371,11 +470,110 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
         notes.append(f"{n_fail} pixels did not converge; they are marked in the 'flag' map.")
 
     # ---- maps
-    maps, labels = _make_maps(problem, res, names, chroms, baselines, (T, H, W), mask, cfg)
+    maps, labels = _make_maps(problem, res, names, chroms, baselines, (T, H, W), mask, cfg, calculated)
     results = Results(config=cfg, maps=maps, labels=labels, wavelengths=wl, band_idx=band_idx,
                       chromophores=names, M=M, pathlength=PL_out, problem=problem, reference=reference,
-                      a0=problem.a0, b0=problem.b0, collinearity=coll, notes=notes, grid=grid_info)
+                      a0=problem.a0, b0=problem.b0, collinearity=coll, notes=notes, grid=grid_info,
+                      frame_numbers=data.frame_numbers, baselines=dict(zip(names, map(float, baselines))),
+                      baseline_calculated=calculated, own_spectra=own_spectra)
     return results
+
+
+# ---------------------------------------------------------------- chromophores and baselines
+def _selected_spectra(cfg: Config):
+    """Names and spectra of the chromophores to fit, and the library they come from."""
+    lib = ChromophoreLibrary(extra_files=cfg.chromophores.extra_files)
+    extra = [read_chromophore_file(f).name for f in cfg.chromophores.extra_files]
+    names = list(dict.fromkeys(list(cfg.chromophores.names) + extra))
+    bad = [n for n in names if reserved_name(n)]
+    if bad:
+        raise ValueError(f"'{bad[0]}' cannot be the name of a chromophore: another result map has this name. "
+                         "Change the line '# name:' in its file.")
+    return names, [lib.get(n) for n in names], lib
+
+
+def _given_baselines(cfg: Config, names, chroms) -> np.ndarray:
+    """Baseline of every chromophore: from the settings, else from its file."""
+    return np.array([float(cfg.chromophores.baselines.get(n, c.baseline)) for n, c in zip(names, chroms)])
+
+
+def uses_calculated_baseline(cfg: Config, names) -> bool:
+    c = cfg.chromophores
+    return (c.calculated_baseline and cfg.reference.type != "none" and "HbO2" in names and "HHb" in names
+            and "HbO2" not in c.baselines and "HHb" not in c.baselines)
+
+
+def _reference_reflectance(data: HyperspectralData, reference: Reference, mask, band_idx) -> np.ndarray:
+    """Reflectance (W_fit,) of the reference; for reference frames the mean over their fitted pixels."""
+    if reference.type != "frame":
+        return np.asarray(reference.spectrum, float)[band_idx]
+    f0, f1 = reference.frames
+    return data.cube[f0:f1][mask[f0:f1]][:, band_idx].astype(float).mean(axis=0)
+
+
+BASELINE_MAX_RMS = 0.1
+"""The calculated baseline is not used when the δ-P1 model misses the reference spectrum by more than this (RMS of A)."""
+
+
+def _calculate_baseline(cfg: Config, reflectance: np.ndarray, wl, M, names, baselines) -> np.ndarray:
+    """Baselines with HbO2 and HHb calculated from the reflectance of the reference.
+
+    The reference is fitted on its own with the δ-P1 reflectance model: −ln R = A(μa, μs′) + G, with the scattering
+    amplitude at the tissue value, all other chromophores at their baselines, and HbO2, HHb, the scattering slope b
+    and the constant G (brightness of the light, calibration) free. Raises ValueError, with the reason, when the
+    result cannot be trusted.
+    """
+    t, m = cfg.pathlength.tissue, cfg.model
+    pair = [names.index("HbO2"), names.index("HHb")]
+    held = np.ones(len(names), bool)
+    held[pair] = False
+    a0 = float(t.a * (m.lambda0 / 500.0) ** (-t.b))
+    y = -np.log(np.asarray(reflectance, float))[None]
+    if not np.all(np.isfinite(y)):
+        raise ValueError("its reflectance is not positive everywhere.")
+    if wl.size <= 4:
+        raise ValueError("the fit range holds too few wavelengths.")
+    best = None
+    for total in (0.05, 0.2, 1.0):  # mM; the model is non-linear, so start from little, medium and much blood
+        start = np.array(baselines, float)
+        start[pair] = 0.7 * total, 0.3 * total
+        tissue_mu_a(M, start)
+        p = Problem(wavelengths=wl, M=M, names=list(names), mode=DELTA_P1_MODEL, absolute=True, offset=True,
+                    lambda0=m.lambda0, a_max=max(m.a_max, 2 * a0), b_max=max(m.b_max, t.b), a0=a0, b0=float(t.b),
+                    g=float(t.g), boundary_k=float(dp1.carp_boundary_factor(t.n)), baselines=start, fix_a=True, held=held)
+        r = fit(p, y, np.ones_like(wl), max_iterations=300)
+        if np.isfinite(r["residual_rms"][0]) and (best is None or r["residual_rms"][0] < best["residual_rms"][0]):
+            best = r
+    if best is None or not best["converged"][0]:
+        raise ValueError("the fit of the reference spectrum did not converge.")
+    hbo, hhb = float(best["HbO2"][0]), float(best["HHb"][0])
+    total, error = hbo + hhb, float(best["se_HbO2"][0] + best["se_HHb"][0])
+    if best["residual_rms"][0] > BASELINE_MAX_RMS:
+        raise ValueError(f"the tissue model does not describe its spectrum (misfit {best['residual_rms'][0]:.2g}).")
+    if min(hbo, hhb) <= 1e-6 or not 0.001 <= total <= 3.0:
+        raise ValueError(f"it gives an implausible result (HbO2 = {1000 * hbo:.3g} µM, HHb = {1000 * hhb:.3g} µM).")
+    if not error <= 0.3 * total:
+        raise ValueError("the fit range hardly determines it.")
+    out = np.array(baselines, float)
+    out[pair] = hbo, hhb
+    return out
+
+
+def reference_baseline(data: HyperspectralData, cfg: Config) -> Dict[str, float]:
+    """The HbO2 and HHb baselines a run with these settings would calculate ({} when it would not).
+    Raises ValueError when they cannot be calculated."""
+    names, chroms, _ = _selected_spectra(cfg)
+    if not uses_calculated_baseline(cfg, names):
+        return {}
+    band_idx, _ = select_wavelengths(data.wavelengths, cfg.spectral, common_range(chroms))
+    wl = data.wavelengths[band_idx]
+    reference = build_reference(data, cfg.reference)
+    mask = build_mask(data, cfg.mask, band_idx) if reference.type == "frame" else None
+    if mask is not None and not mask[slice(*reference.frames)].any():
+        raise ValueError("no valid pixels remain in the reference frames.")
+    b = _calculate_baseline(cfg, _reference_reflectance(data, reference, mask, band_idx), wl,
+                            absorption_matrix(chroms, wl), names, _given_baselines(cfg, names, chroms))
+    return {n: float(b[names.index(n)]) for n in ("HbO2", "HHb")}
 
 
 EMPIRICAL = "empirical term, not tissue scattering"
@@ -405,10 +603,11 @@ def _grid_search_reference(problem: Problem, y_img, mask, PL, rs, solver, report
     a_grid = np.arange(0.0, problem.a_max, problem.a_max / max(1, rs.a_steps))
     b_grid = np.arange(0.0, problem.b_max, problem.b_max / max(1, rs.b_steps))
     err = np.zeros((a_grid.size, b_grid.size))
-    total = err.size
     b_step = max(solver.b_step, 0.1)
     points = [(i, j, replace(problem, a0=float(a0), b0=float(b0)))
-              for i, a0 in enumerate(a_grid) for j, b0 in enumerate(b_grid)]
+              for i, a0 in enumerate(a_grid) for j, b0 in enumerate(b_grid)
+              if a0 > 0 or j == 0]  # without scattering (a0 = 0) b0 has no effect: one point stands for all
+    total = len(points)
     if pool is not None:
         futures = {pool.submit(_grid_point_cost, pr, sub, PL, b_step, solver.chunk_size): (i, j) for i, j, pr in points}
         try:
@@ -423,6 +622,7 @@ def _grid_search_reference(problem: Problem, y_img, mask, PL, rs, solver, report
         for done, (i, j, pr) in enumerate(points, 1):
             err[i, j] = _grid_point_cost(pr, sub, PL, b_step, solver.chunk_size)
             report(done / total, f"Reference scattering grid search ({done}/{total})")
+    err[a_grid == 0] = err[a_grid == 0][:, :1]
     i, j = np.unravel_index(np.nanargmin(err), err.shape)
     return float(a_grid[i]), float(b_grid[j]), {"a": a_grid, "b": b_grid, "mean_cost": err}
 
@@ -522,18 +722,16 @@ def _setup_delta_p1(problem: Problem, cfg: Config, names, baselines) -> List[str
     return notes
 
 
-def _dp1_pathlengths(problem: Problem, res, shape, chunk: int) -> np.ndarray:
-    """Each fitted pixel's pathlength ∂A/∂μa (cm) at its fitted μa, μs′: (T, H, W, W_fit), NaN where not fitted."""
+def _dp1_mean_pathlength(problem: Problem, res, chunk: int) -> np.ndarray:
+    """Mean over the fitted pixels of the pathlength ∂A/∂μa (cm) at each pixel's fitted μa, μs′: (W_fit,)."""
     beta = np.column_stack([res[n] for n in problem.linear_names()])
     b = res["b"]
-    ok = np.all(np.isfinite(beta), axis=1) & np.isfinite(b)
-    out = np.full((beta.shape[0], problem.wavelengths.size), np.nan, np.float32)
-    rows = np.flatnonzero(ok)
+    rows = np.flatnonzero(np.all(np.isfinite(beta), axis=1) & np.isfinite(b))
+    total = np.zeros(problem.wavelengths.size)
     for s in range(0, rows.size, max(1, int(chunk))):
         r = rows[s:s + chunk]
-        mu_a, mu_s = problem.pixel_optics(beta[r], b[r])
-        out[r] = dp1.pathlength(mu_a, mu_s, problem.g, problem.boundary_k)
-    return out.reshape(*shape, problem.wavelengths.size)
+        total += dp1.pathlength(*problem.pixel_optics(beta[r], b[r]), problem.g, problem.boundary_k).sum(axis=0)
+    return total / rows.size if rows.size else np.full(problem.wavelengths.size, np.nan)
 
 
 def _dp1_scale_warning(problem: Problem, res) -> List[str]:
@@ -569,7 +767,7 @@ def _dp1_components(p: Problem, beta, b, fitted, chromophores) -> Dict[str, np.n
     return comps
 
 
-def _make_maps(problem: Problem, res, names, chroms, baselines, shape, mask, cfg: Config):
+def _make_maps(problem: Problem, res, names, chroms, baselines, shape, mask, cfg: Config, calculated: bool = False):
     T, H, W = shape
     maps: Dict[str, np.ndarray] = {}
     labels: Dict[str, str] = {}
@@ -618,7 +816,8 @@ def _make_maps(problem: Problem, res, names, chroms, baselines, shape, mask, cfg
                 put("StO2", st, "StO₂ [%]")
             else:
                 st = 100 * (bo + res["HbO2"]) / (bo + bh + res["HbO2"] + res["HHb"])
-                label = f"StO₂ [%] assuming baseline HbO2 = {bo:g} mM, HHb = {bh:g} mM"
+                label = (f"StO₂ [%], baseline calculated from the reference: HbO2 = {bo:.3g} mM, HHb = {bh:.3g} mM" if calculated
+                         else f"StO₂ [%] assuming baseline HbO2 = {bo:g} mM, HHb = {bh:g} mM")
                 if not problem.is_dp1 and cfg.pathlength.mode == "constant":
                     pl = cfg.pathlength.constant
                     label += (f", with Δc for a constant pathlength of {pl:g} cm"

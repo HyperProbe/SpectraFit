@@ -86,14 +86,21 @@ class Reference:
     file_range: Optional[Tuple[float, float]] = None
 
 
+def _loaded_frames(numbers) -> str:
+    return (f"The loaded frames are {numbers[0]}–{numbers[-1]}, counted from 0 as in the recording."
+            if len(numbers) > 1 else f"The data has one frame ({numbers[0]}).")
+
+
 def build_reference(data: HyperspectralData, ref: ReferenceSettings) -> Reference:
     T, H, W, B = data.cube.shape
     t = ref.type
-    frame = 0
-    if ref.frame:
-        frame = int(ref.frame[0])
-        if not 0 <= frame < T:
-            raise ValueError(f"Reference frame {frame} does not exist (the data has {T} frames).")
+    numbers = data.frame_numbers  # frames are counted as in the recording, also when only some are loaded
+    frame, number = 0, numbers[0]
+    if ref.frame and t in ("pixel", "roi"):
+        number = int(ref.frame[0])
+        if number not in numbers:
+            raise ValueError(f"Reference frame {number} is not loaded. {_loaded_frames(numbers)}")
+        frame = numbers.index(number)
     if t == "none":
         return Reference("none", None, description="No reference: absolute attenuation −ln R is fitted.")
     if t == "pixel":
@@ -106,7 +113,7 @@ def build_reference(data: HyperspectralData, ref: ReferenceSettings) -> Referenc
         if data.valid_pixels is not None and not data.valid_pixels[frame, r, c]:
             raise ValueError("The reference pixel contains invalid reflectance; choose another pixel.")
         return Reference("pixel", data.cube[frame, r, c, :].astype(float), pixel_working=(r, c),
-                         description=f"Reference pixel (row {ref.pixel[0]}, col {ref.pixel[1]}), frame {frame}.")
+                         description=f"Reference pixel (row {ref.pixel[0]}, col {ref.pixel[1]}), frame {number}.")
     if t == "roi":
         if not ref.roi or len(ref.roi) < 3:
             raise ValueError("Draw a reference region (at least 3 corners) or choose another reference type.")
@@ -118,7 +125,7 @@ def build_reference(data: HyperspectralData, ref: ReferenceSettings) -> Referenc
             raise ValueError("The reference region contains no pixels of the (cropped) image.")
         spec = data.cube[frame][m].astype(float).mean(axis=0)
         return Reference("roi", spec, roi_working=poly,
-                         description=f"Mean of {int(m.sum())} pixels in the reference region, frame {frame}.")
+                         description=f"Mean of {int(m.sum())} pixels in the reference region, frame {number}.")
     if t == "file":
         if not ref.file:
             raise ValueError("Select the reference spectrum file.")
@@ -130,12 +137,14 @@ def build_reference(data: HyperspectralData, ref: ReferenceSettings) -> Referenc
     if t == "frame":
         if T < 2:
             raise ValueError("Reference type 'frame' needs a time series (more than one frame).")
-        fr = ref.frame or [0]
-        f0, f1 = (int(fr[0]), int(fr[0]) + 1) if len(fr) == 1 else (int(fr[0]), int(fr[1]))
-        if not (0 <= f0 < f1 <= T):
-            raise ValueError(f"Reference frames {fr} are outside 0–{T - 1}.")
+        fr = ref.frame or [numbers[0]]
+        first, stop = (int(fr[0]), int(fr[0]) + 1) if len(fr) == 1 else (int(fr[0]), int(fr[1]))
+        chosen = [i for i, n in enumerate(numbers) if first <= n < stop]
+        if not chosen or first not in numbers:
+            raise ValueError(f"Reference frames {first}–{max(first, stop - 1)} are not loaded. {_loaded_frames(numbers)}")
+        f0, f1 = chosen[0], chosen[-1] + 1
         return Reference("frame", None, frames=(f0, f1),
-                         description=f"Each pixel referenced to itself, mean of frames {f0}–{f1 - 1}.")
+                         description=f"Each pixel referenced to itself, mean of frames {numbers[f0]}–{numbers[f1 - 1]}.")
     raise ValueError(f"Unknown reference type '{t}'")
 
 

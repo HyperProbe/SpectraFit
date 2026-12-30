@@ -26,17 +26,19 @@ def test_widget_full_workflow(tmp_path, qtbot):
         assert "SpectraFit: colour preview" in viewer.layers
         w.ref_row.setValue(0)
         w.ref_col.setValue(0)
+        w.ref_row.editingFinished.emit()  # row 0, column 0 is confirmed by leaving the field
         _set_combo_data(w.mode_combo, "fixed_b")
         w.fixed_b.setValue(1.2)
         _set_combo_data(w.pl_mode, "constant")
         w.out_edit.setText(str(tmp_path / "out"))
         cfg = w.gather_config()
         assert cfg.reference.pixel == [0, 0] and cfg.model.mode == "fixed_b"
-        w._fitted(w._do_fit(cfg))
+        w._run_fit()  # fits and saves beside the window
+        qtbot.waitUntil(lambda: w._worker is None and w.results is not None, timeout=60000)
         assert "SpectraFit map: HbT" in viewer.layers
         est = w.results.maps["HbO2"][0]
         assert np.nanmax(np.abs(est - sim["HbO2"][0])) < 1e-4
-        assert any((tmp_path / "out").rglob("results.npz"))
+        assert any((tmp_path / "out").rglob("results.mat")) and "Saved to" in w.status.text()
         # settings survive a save/load round trip through the widget
         cfg.save(tmp_path / "s.yaml")
         w2 = SpectraFitWidget(viewer)
@@ -452,7 +454,7 @@ def test_error_maps_not_listed_and_pathlength_plot(tmp_path, qtbot):
         labels = [l.get_label() for l in w.inspector.plot.ax.get_lines()]
         assert labels == ["reference pixel", "pixel row 5, col 7"]
         y = w.inspector.plot.ax.get_lines()[1].get_ydata()
-        assert np.allclose(y, w.results.pathlength[0, 5, 7])
+        assert np.allclose(y, w.results.pixel_pathlength(0, 5, 7))
         assert not np.allclose(y, w.inspector.plot.ax.get_lines()[0].get_ydata())  # pixels differ
 
         fit = w.results.pixel_fit(w.data, 0, 5, 7)  # the inspector's fit and its components

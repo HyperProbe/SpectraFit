@@ -16,8 +16,10 @@ with  μs = μs′/(1 − g),  μs* = μs·(1 − g²),  g* = g/(1 + g),  μt* =
 
 Without absorption R_d = 1. The attenuation is A = −ln R_d. Its derivative with respect to μa is the
 mean optical pathlength of the reflected light (cm); this reproduces the CARP pathlength formula of
-the research code (`_pathlength_formulas.carp_dA_dmua`). Derivatives are computed by complex-step
-differentiation, which is exact to machine precision because every operation above is analytic.
+the research code (`_pathlength_formulas.carp_dA_dmua`).
+
+R_d depends on the ratio x = μa/μs′ only, so one derivative gives both: ∂A/∂μa = A′(x)/μs′ and
+∂A/∂μs′ = −x·∂A/∂μa.
 
 Units: μa and μs′ in cm⁻¹; pathlength in cm.
 """
@@ -30,8 +32,6 @@ MIN_MU_A = 1e-8
 """Smallest absorption coefficient (cm⁻¹) passed to the model. The pathlength grows without bound as
 μa → 0 (it scales as 1/√μa), so μa is clipped to this value."""
 
-_STEP = 1e-20  # relative complex step
-
 
 def carp_boundary_factor(n: float) -> float:
     """Boundary factor k(n) = (1 + R2)/(1 − R1) for tissue of refractive index n against air.
@@ -43,7 +43,7 @@ def carp_boundary_factor(n: float) -> float:
 
 
 def reflectance(mu_a, mu_s_red, g: float, k: float):
-    """Diffuse reflectance R_d (planar irradiation). Works for real and complex arrays."""
+    """Diffuse reflectance R_d (planar irradiation)."""
     mu_s_star = mu_s_red * (1.0 + g)          # μs(1 − g²) = μs′(1 + g)
     g_star = g / (1.0 + g)
     mu_t_star = mu_a + mu_s_star
@@ -61,20 +61,35 @@ def attenuation(mu_a, mu_s_red, g: float, k: float) -> np.ndarray:
     return -np.log(reflectance(mu_a, np.asarray(mu_s_red, float), g, k))
 
 
+def _attenuation_and_pathlength(mu_a, mu_s_red, g: float, k: float):
+    """A, ∂A/∂μa and x = μa/μs′. R_d = N/(D1·D2·D3) written in x: N = (1 + g)·[μt*(1 − g*) + g*(μa − μeff)],
+    D1 = μtr, D2 = μeff + μt* and D3 = 1 + k·h·μeff, all divided by μs′."""
+    mu_a, mu_s_red = np.broadcast_arrays(np.maximum(np.asarray(mu_a, float), MIN_MU_A),
+                                         np.asarray(mu_s_red, float))
+    x = mu_a / mu_s_red
+    g_star = g / (1.0 + g)
+    d1 = 1.0 + x
+    e = np.sqrt(3.0 * x * d1)                     # μeff/μs′
+    de = 1.5 * (d1 + x) / e
+    n = (x + 1.0 + g) * (1.0 - g_star) + g_star * (x - e)
+    dn = 1.0 - g_star * de
+    d2 = e + x + 1.0 + g
+    c = 2.0 * k / 3.0
+    d3 = d1 + c * e                               # D1·D3
+    A = np.log(d2 * d3 / ((1.0 + g) * n))
+    dA_dx = (de + 1.0) / d2 + (1.0 + c * de) / d3 - dn / n
+    return A, dA_dx / mu_s_red, x
+
+
 def attenuation_and_derivatives(mu_a, mu_s_red, g: float, k: float):
     """A = −ln R_d, ∂A/∂μa (the pathlength, cm) and ∂A/∂μs′ (cm), all with the broadcast shape of the inputs.
 
     μa is clipped to MIN_MU_A; at clipped values the derivatives are those at MIN_MU_A.
     """
-    mu_a, mu_s_red = np.broadcast_arrays(np.maximum(np.asarray(mu_a, float), MIN_MU_A),
-                                         np.asarray(mu_s_red, float))
-    ha = _STEP * mu_a
-    hs = _STEP * mu_s_red
-    za = -np.log(reflectance(mu_a + 1j * ha, mu_s_red.astype(complex), g, k))
-    zs = -np.log(reflectance(mu_a.astype(complex), mu_s_red + 1j * hs, g, k))
-    return za.real, za.imag / ha, zs.imag / hs
+    A, dA, x = _attenuation_and_pathlength(mu_a, mu_s_red, g, k)
+    return A, dA, -x * dA
 
 
 def pathlength(mu_a, mu_s_red, g: float, k: float) -> np.ndarray:
     """Mean optical pathlength ∂A/∂μa (cm) of the diffusely reflected light."""
-    return attenuation_and_derivatives(mu_a, mu_s_red, g, k)[1]
+    return _attenuation_and_pathlength(mu_a, mu_s_red, g, k)[1]

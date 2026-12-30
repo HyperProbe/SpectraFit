@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import shutil
 import sys
+import traceback
 from importlib import resources
 from pathlib import Path
 
@@ -19,31 +21,74 @@ def _progress(frac: float, msg: str) -> None:
         sys.stdout.write("\n")
 
 
+def _error(e: BaseException, debug: bool = False) -> None:
+    """One readable line instead of a Python traceback (which --debug adds)."""
+    if debug:
+        traceback.print_exception(type(e), e, e.__traceback__)
+    print(f"Error: {e or type(e).__name__}", file=sys.stderr)
+
+
+def _batch_names(files) -> list:
+    """A result folder name for every file: its name, with the folder in front when names repeat (as in HELICOID
+    data, where every recording is called 'raw')."""
+    paths = [Path(f) for f in files]
+    stems = [p.stem for p in paths]
+    count = {s.casefold(): [x.casefold() for x in stems].count(s.casefold()) for s in stems}
+    names, taken = [], set()
+    for p in paths:
+        base = p.stem if count[p.stem.casefold()] == 1 else f"{p.resolve().parent.name}_{p.stem}"
+        name, i = base, 2
+        while name.casefold() in taken:
+            name, i = f"{base}_{i}", i + 1
+        taken.add(name.casefold())
+        names.append(name)
+    return names
+
+
+def _run_one(cfg, out: Path, overwrite: bool) -> None:
+    from .pipeline import fresh_folder, run
+
+    res = run(cfg, progress=_progress)
+    folder = out if overwrite else fresh_folder(out)
+    paths = res.save(folder)  # before anything else is printed, so that a printing problem cannot lose the results
+    for n in res.notes:
+        print("  -", n)
+    if folder != out:
+        print(f"{out} already holds a result, which was kept (use --overwrite to replace it).")
+    print(f"Results written to {folder} ({len(paths)} files)")
+
+
 def cmd_run(args) -> int:
     from .config import Config
-    from .pipeline import run
+    from .io import resolve_files
 
-    cfg = Config.load(args.config)
-    if args.output:
-        cfg.output.folder = str(Path(args.output).resolve())
-    files = None
-    if args.batch:
-        from .io import resolve_files
-
-        files = resolve_files(args.batch)
-    targets = files or [cfg.data.file]
-    for i, f in enumerate(targets):
-        cfg.data.file = f
+    try:
+        cfg = Config.load(args.config)
+        if args.output:
+            cfg.output.folder = str(Path(args.output).resolve())
         out = Path(cfg.output.folder)
-        if files:
-            out = out / Path(f).stem
-            print(f"[{i + 1}/{len(targets)}] {f}")
-        res = run(cfg, progress=_progress)
-        for n in res.notes:
-            print("  -", n)
-        paths = res.save(out)
-        print(f"Results written to {out} ({len(paths)} files)")
-    return 0
+        files = resolve_files(args.batch) if args.batch else None
+        if files is None:
+            _run_one(cfg, out, args.overwrite)
+            return 0
+    except Exception as e:
+        _error(e, args.debug)
+        return 1
+    failed = []
+    for i, (f, name) in enumerate(zip(files, _batch_names(files))):
+        print(f"[{i + 1}/{len(files)}] {f}")
+        one = copy.deepcopy(cfg)
+        one.data.file = f
+        try:
+            _run_one(one, out / name, args.overwrite)
+        except Exception as e:  # the other files are still processed
+            print()
+            _error(e, args.debug)
+            failed.append((f, e))
+    print(f"\n{len(files) - len(failed)} of {len(files)} files done.")
+    for f, e in failed:
+        print(f"  not done: {f}: {e}")
+    return 1 if failed else 0
 
 
 def cmd_new_config(args) -> int:
@@ -65,6 +110,8 @@ def cmd_chromophores(args) -> int:
     for n in lib.names():
         c = lib.get(n)
         print(f"{n:<10} {c.range[0]:>5g}–{c.range[1]:<7g} {c.unit:<16} {c.baseline:<10g} {c.label}")
+    for p in lib.problems:
+        print(f"Warning: {p}")
     print(f"\nAdd your own: put files in {user_dir()} (see the guide for the format).")
     return 0
 
@@ -91,6 +138,9 @@ def main(argv=None) -> int:
     import multiprocessing
 
     multiprocessing.freeze_support()
+    for stream in (sys.stdout, sys.stderr):  # a console or file that cannot write 'δ' gets '?' instead of an error
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     p = argparse.ArgumentParser(prog="spectrafit", description="Spectral unmixing of hyperspectral images.")
     sub = p.add_subparsers(dest="cmd")
     g = sub.add_parser("gui", help="open the graphical interface (napari)")
@@ -99,6 +149,9 @@ def main(argv=None) -> int:
     r.add_argument("config")
     r.add_argument("-o", "--output", help="output folder (overrides the settings file)")
     r.add_argument("--batch", help="folder or pattern of .mat files: run the same settings on each")
+    r.add_argument("--overwrite", action="store_true",
+                   help="replace an earlier result in the output folder (otherwise a new, time-stamped folder is made)")
+    r.add_argument("--debug", action="store_true", help="show the technical details of errors")
     n = sub.add_parser("new-config", help="write a commented settings file to edit")
     n.add_argument("path", nargs="?", default="spectrafit_settings.yaml")
     n.add_argument("--force", action="store_true")

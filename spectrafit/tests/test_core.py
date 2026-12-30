@@ -297,6 +297,11 @@ def test_dp1_reflectance_matches_paper_and_research_pathlength():
     assert np.all(np.isfinite(pl)) and abs(pl[0] - 2 * pl[1] + pl[2]) < 1e-9 * pl[1]  # no spike
 
 
+def _pixel_pathlengths(res):
+    T, H, W = res.maps["HbO2"].shape
+    return np.array([[[res.pixel_pathlength(t, r, c) for c in range(W)] for r in range(H)] for t in range(T)])
+
+
 @pytest.mark.parametrize("ref", ["pixel", "none", "frame"])
 def test_dp1_model_recovery(tmp_path, ref):
     """Noise-free δ-P1 data: concentrations, b, StO₂ and every pixel's pathlength are recovered."""
@@ -316,12 +321,13 @@ def test_dp1_model_recovery(tmp_path, ref):
         st = 100 * t["c"][f, ..., 0] / (t["c"][f, ..., 0] + t["c"][f, ..., 1])
         assert np.nanmax(np.abs(res.maps["StO2"][f] - st)) < 1e-2
     assert np.all(res.maps["flag"][np.isfinite(res.maps["flag"])] == 0)
-    assert res.pathlength.shape == res.maps["HbO2"].shape + (res.wavelengths.size,)
-    f = frames[0]  # the pathlength map is each pixel's ∂A/∂μa at its true optics
+    assert res.pathlength.shape == (res.wavelengths.size,)  # the mean; single pixels are computed when asked
+    per_pixel = _pixel_pathlengths(res)
+    f = frames[0]  # the pathlength of a pixel is its ∂A/∂μa at its true optics
     sel = np.isin(t["wl"], res.wavelengths)
     mua = t["c"][f] @ t["M"][sel].T
     mus = t["a"][f][..., None] * (res.wavelengths / 500) ** -t["b"][f][..., None]
-    np.testing.assert_allclose(res.pathlength[f], dp1.pathlength(mua, mus, 0.9, dp1.carp_boundary_factor(1.36)),
+    np.testing.assert_allclose(per_pixel[f], dp1.pathlength(mua, mus, 0.9, dp1.carp_boundary_factor(1.36)),
                                rtol=1e-3)
     assert any(n.startswith("Absolute scale anchored by: scattering amplitude held") for n in res.notes)
     assert np.all(np.isnan(res.maps["se_a"]))  # held parameters have no standard error
@@ -330,7 +336,7 @@ def test_dp1_model_recovery(tmp_path, ref):
     np.testing.assert_allclose(fit["fitted"], fit["measured"], atol=1e-4)
     files = res.save()
     pl_csv = np.loadtxt(next(f for f in files if f.name == "pathlength_used.csv"), delimiter=",", skiprows=1)
-    np.testing.assert_allclose(pl_csv[:, 1], np.nanmean(res.pathlength.reshape(-1, res.wavelengths.size), axis=0),
+    np.testing.assert_allclose(pl_csv[:, 1], np.nanmean(per_pixel.reshape(-1, res.wavelengths.size), axis=0),
                                rtol=1e-5)
 
 
@@ -390,7 +396,7 @@ def test_dp1_model_runs_with_any_chromophore_set(tmp_path, extra):
         cfg.chromophores.extra_files = [str(write_chromophore_file(dye, tmp_path / "dye.csv"))]
         cfg.chromophores.names = CHROMS + ["oxCytc"]
     res = run(cfg)
-    assert res.pathlength.ndim == 4 and np.all(res.pathlength[np.isfinite(res.pathlength)] > 0)
+    assert res.pathlength.ndim == 1 and np.all(res.pathlength > 0) and np.all(_pixel_pathlengths(res) > 0)
     assert np.isfinite(res.maps["HbO2"]).all()
     if extra:  # absolute concentrations stay ≥ 0: a chromophore with baseline 0 can only increase
         assert np.nanmin(res.maps["dye"]) >= 0 and np.nanmin(res.maps["oxCytc"]) >= 0

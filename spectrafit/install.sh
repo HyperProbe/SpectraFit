@@ -53,6 +53,14 @@ say "3/4  Installing SpectraFit and napari (the image viewer)…"
 "$UV" pip install --quiet --python "$ENV/bin/python" "$HERE[gui]" || fail "package installation failed (see the messages above)."
 "$ENV/bin/spectrafit" chromophores >/dev/null || fail "SpectraFit does not start."
 
+# Linux: the window needs a few system libraries that the Python packages cannot bring along
+MISSING=""
+if [ "$(uname)" = "Linux" ] && command -v ldd >/dev/null 2>&1; then
+  for QXCB in "$ENV"/lib/python*/site-packages/PyQt6/Qt6/plugins/platforms/libqxcb.so; do
+    [ -f "$QXCB" ] && MISSING="$(ldd "$QXCB" 2>/dev/null | awk '/not found/ {print $1}' | sort -u | tr '\n' ' ')"
+  done
+fi
+
 # ---------------------------------------------------------------- 4. launchers
 say "4/4  Adding launchers…"
 ln -sf "$ENV/bin/spectrafit" "$BIN/spectrafit"
@@ -75,7 +83,7 @@ else
 Type=Application
 Name=SpectraFit
 Comment=Spectral unmixing of hyperspectral images
-Exec=$ENV/bin/spectrafit gui
+Exec="$ENV/bin/spectrafit-gui"
 Terminal=false
 Categories=Science;Education;
 EOF
@@ -92,4 +100,12 @@ case ":$PATH:" in
   *) echo "Note: to use the 'spectrafit' command in a Terminal, add $BIN to your PATH (or use $ENV/bin/spectrafit)." ;;
 esac
 
-say "Done. Start SpectraFit with the launcher, or type:  spectrafit"
+if [ -n "$MISSING" ]; then
+  printf '\n\033[31mThe window will not open yet: this computer lacks %s\033[0m\n' "$MISSING"
+  echo "On Ubuntu or Debian, install the missing libraries with:"
+  echo "  sudo apt install libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \\"
+  echo "    libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0 libegl1"
+  say "SpectraFit is installed. Install these libraries, then start it with the launcher, or type:  spectrafit"
+else
+  say "Done. Start SpectraFit with the launcher, or type:  spectrafit"
+fi

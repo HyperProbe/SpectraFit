@@ -23,6 +23,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from .config import DataSettings
+from .textdata import read_text, two_columns
 
 log = logging.getLogger(__name__)
 
@@ -30,19 +31,27 @@ HYPERPROBE_DEFAULT_WAVELENGTHS = np.arange(385.0, 1015.0 + 0.1, 5.0)  # 127 band
 PREFERRED_CUBE_NAMES = ("Ref_hyper", "cube", "hsi", "data", "img", "image", "I", "R")
 WAVELENGTH_NAMES = ("wavelengths", "wavelength", "wl", "wls", "lambda", "lambdas", "Wavelengths", "Lambda", "WL")
 
+MAT_NUMERIC = ("double", "single", "int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64", "logical")
+"""Classes of MATLAB variables that can hold a cube, a reference or wavelengths."""
+
 Progress = Optional[Callable[[float, str], None]]
 
 
 # --------------------------------------------------------------------------- .mat access
 class MatFile:
-    """Uniform read access to variables of a v5 or v7.3 .mat file, in MATLAB axis order."""
+    """Uniform read access to variables of a v5 or v7.3 .mat file, in MATLAB axis order.
+
+    A v5/v7 file can only be read one whole variable at a time. The variable read last is kept, so reading a cube
+    block by block or frame by frame reads the file once.
+    """
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
         if not self.path.exists():
             raise FileNotFoundError(f"File not found: {self.path}")
         self._h5 = None
-        self._v5: Optional[dict] = None
+        self._v5: Optional[Dict[str, Tuple[int, ...]]] = None  # numeric variables of a v5/v7 file and their shapes
+        self._last: Tuple[Optional[str], Optional[np.ndarray]] = (None, None)
         try:
             import h5py
 
@@ -51,11 +60,12 @@ class MatFile:
         except ImportError:  # pragma: no cover
             pass
         if self._h5 is None:
-            from scipy.io import loadmat
+            from scipy.io import whosmat
 
-            self._v5 = {k: v for k, v in loadmat(self.path).items() if not k.startswith("__")}
+            self._v5 = {k: tuple(s) for k, s, kind in whosmat(self.path) if kind in MAT_NUMERIC}
 
     def close(self) -> None:
+        self._last = (None, None)
         if self._h5 is not None:
             self._h5.close()
 
@@ -77,15 +87,13 @@ class MatFile:
 
             self._h5.visititems(visit)
         else:
-            for k, v in self._v5.items():
-                if isinstance(v, np.ndarray) and v.dtype.kind in "fiub":
-                    out[k] = tuple(v.shape)
+            out.update(self._v5)
         return out
 
     def shape(self, name: str) -> Tuple[int, ...]:
         if self._h5 is not None:
             return tuple(reversed(self._h5[name].shape))
-        return tuple(self._v5[name].shape)
+        return self._v5[name]
 
     def read(self, name: str, index: Optional[Tuple] = None) -> np.ndarray:
         """Read a variable (optionally a sub-block given as a tuple of slices in MATLAB order)."""
@@ -96,7 +104,15 @@ class MatFile:
             else:
                 arr = ds[tuple(reversed(index))]
             return np.asarray(arr).transpose()
-        arr = self._v5[name]
+        if self._last[0] != name:
+            from scipy.io import loadmat
+
+            self._last = (None, None)  # free the previous variable first
+            arr = np.asarray(loadmat(self.path, variable_names=[name])[name])
+            if arr.dtype.kind not in "fiub":
+                raise ValueError(f"{self.path.name}: variable '{name}' does not hold real numbers.")
+            self._last = (name, arr)
+        arr = self._last[1]
         return np.asarray(arr if index is None else arr[index])
 
 
@@ -273,6 +289,11 @@ class HyperspectralData:
         return self.cube.shape[0]
 
     @property
+    def frame_numbers(self) -> List[int]:
+        """Number of every loaded frame in the original recording (counted from 0)."""
+        return list(self.frame_indices) if len(self.frame_indices) == self.n_frames else list(range(self.n_frames))
+
+    @property
     def shape(self) -> Tuple[int, int]:
         return self.cube.shape[1], self.cube.shape[2]
 
@@ -308,8 +329,10 @@ def resolve_files(spec: str) -> List[str]:
             cubes = [h for h in p.glob("*.hdr") if not h.stem.lower().startswith(("white", "dark"))]
             if len(cubes) == 1:
                 files = [str(cubes[0])]
+    elif p.exists():  # also a name with brackets, such as scan[1].mat
+        files = [str(p)]
     elif any(ch in spec for ch in "*?["):
-        files = glob.glob(str(p))
+        files = ([str(f) for f in p.parent.glob(p.name)] if p.parent.is_dir() else glob.glob(str(p)))
     else:
         files = [str(p)]
     if not files:
@@ -344,10 +367,32 @@ def find_wavelength_variable(mat: MatFile, variables: Dict[str, Tuple[int, ...]]
         n = max(shape)
         if n not in lengths or n < 3:
             continue
-        v = np.asarray(mat.read(name), dtype=float).ravel()
-        if np.all(np.diff(v) > 0) and 200 <= v[0] and v[-1] <= 3000:
+        try:
+            v = np.asarray(mat.read(name), dtype=float).ravel()
+        except ValueError:  # complex numbers: not wavelengths
+            continue
+        if name in WAVELENGTH_NAMES and 0.2 <= np.min(v) and np.max(v) <= 3.0:
+            v = v * 1000.0  # micrometres
+        if _plausible_wavelengths(v):
             return name, v
     return None, None
+
+
+def _plausible_wavelengths(v: np.ndarray) -> bool:
+    """200–3000 nm, steadily rising or steadily falling."""
+    d = np.diff(v)
+    return bool((np.all(d > 0) or np.all(d < 0)) and 200 <= np.min(v) and np.max(v) <= 3000)
+
+
+def _unused_wavelengths_note(variables: Dict[str, Tuple[int, ...]], lengths: Sequence[int]) -> str:
+    """Says why a variable that is named like wavelengths was not used ('' when there is none)."""
+    for name in WAVELENGTH_NAMES:
+        if name in variables:
+            n = max(variables[name], default=0)
+            why = (f"it has {n} values and the cube has no axis of that length" if n not in lengths
+                   else "its values do not rise or fall steadily between 200 and 3000 nm")
+            return f"Warning: the variable '{name}' was not used as wavelengths: {why}. "
+    return ""
 
 
 def detect_axes(shape: Tuple[int, ...], n_bands: Optional[int]) -> str:
@@ -369,82 +414,122 @@ def detect_axes(shape: Tuple[int, ...], n_bands: Optional[int]) -> str:
     if nd == 3:
         letters[rest[0]], letters[rest[1]] = "H", "W"
     else:
-        # time is the smallest of the remaining axes unless the layout is ambiguous
-        t = min(rest, key=lambda i: shape[i]) if n_bands is not None else 3
+        # H×W×B×T and B×H×W×T have time last, however long the recording is; with the bands last (T×H×W×B or
+        # H×W×T×B) time is the shorter of the two axes it can be
+        t = 3 if b in (0, 2) else min(rest, key=lambda i: shape[i])
         hw = [i for i in rest if i != t]
         letters[t] = "T"
         letters[hw[0]], letters[hw[1]] = "H", "W"
     return "".join(letters)
 
 
+def _cube_axes(settings: DataSettings, mat, shape: Tuple[int, ...]) -> Optional[str]:
+    """The axis order when it is known: given in the settings, or an ENVI file (read as rows, columns, bands)."""
+    return settings.axes.upper() if settings.axes else ("HWB" if isinstance(mat, EnviFile) else None)
+
+
 def _resolve_wavelengths(settings: DataSettings, mat: MatFile, variables, shape) -> Tuple[np.ndarray, List[str]]:
     notes: List[str] = []
     wl_spec = settings.wavelengths
+    known = _cube_axes(settings, mat, shape)
+    lengths = (shape[known.index("B")],) if known and "B" in known and len(known) == len(shape) else shape
     if isinstance(wl_spec, dict):
         start, step = float(wl_spec["start"]), float(wl_spec["step"])
-        axes = settings.axes or detect_axes(shape, None)
-        nb = shape[axes.index("B")]
+        nb = lengths[0] if len(lengths) == 1 else shape[detect_axes(shape, None).index("B")]
         return start + step * np.arange(nb), notes
     if isinstance(wl_spec, (list, tuple)):
         return np.asarray(wl_spec, dtype=float), notes
     if isinstance(wl_spec, str) and wl_spec:
         if wl_spec.lower().endswith((".csv", ".txt")):
             return np.loadtxt(wl_spec, delimiter=None if wl_spec.lower().endswith(".txt") else ",", ndmin=1).ravel(), notes
+        if wl_spec not in variables:
+            raise ValueError(f"Wavelength variable '{wl_spec}' not found. Available: {', '.join(variables)}")
         return np.asarray(mat.read(wl_spec), dtype=float).ravel(), notes
-    name, wl = find_wavelength_variable(mat, variables, shape)
+    name, wl = find_wavelength_variable(mat, variables, lengths)
     if wl is not None:
         notes.append(f"Wavelengths read from variable '{name}' ({wl[0]:g}–{wl[-1]:g} nm, {len(wl)} bands).")
         return wl, notes
-    if len(HYPERPROBE_DEFAULT_WAVELENGTHS) in shape:
-        notes.append("No wavelength variable found; assuming 385–1015 nm in 5 nm steps (127 bands).")
+    unused = _unused_wavelengths_note(variables, lengths)
+    if len(HYPERPROBE_DEFAULT_WAVELENGTHS) in lengths:
+        notes.append(unused + "No wavelength variable found; assuming 385–1015 nm in 5 nm steps (127 bands).")
         return HYPERPROBE_DEFAULT_WAVELENGTHS.copy(), notes
     raise ValueError(
-        "Could not find the wavelengths. Set them in the Data settings "
+        unused + "Could not find the wavelengths. Set them in the Data settings "
         "(first wavelength and step, or the name of the wavelength variable)."
     )
 
 
-def _reference_array(spec: Optional[str], mat: MatFile, axes: str, n_bands: int, H: int, W: int) -> Optional[np.ndarray]:
+def _reference_variable(other: MatFile, spec: str, n_bands: int, kind: str) -> str:
+    """The variable of a separate .mat file that holds the white or dark reference."""
+    variables = other.variables()
+    if len(variables) == 1:
+        return next(iter(variables))
+    fits = {k: s for k, s in variables.items() if n_bands in s}
+    if len(fits) > 1:  # leave out the wavelengths stored next to it
+        wl_name, _ = find_wavelength_variable(other, fits, [n_bands])
+        fits = {k: s for k, s in fits.items() if k != wl_name and k not in WAVELENGTH_NAMES}
+    named = [k for k in fits if kind in k.lower()] or [k for k in fits if k in PREFERRED_CUBE_NAMES]
+    if len(fits) == 1 or len(named) == 1:
+        return named[0] if len(named) == 1 else next(iter(fits))
+    raise ValueError(f"{Path(spec).name}: cannot tell which variable is the {kind} reference with {n_bands} bands. "
+                     "Variables: " + ", ".join(f"{k} {list(s)}" for k, s in variables.items()))
+
+
+def _reference_array(spec: Optional[str], mat: MatFile, axes: str, n_bands: int, H: int, W: int,
+                     kind: str = "white") -> Optional[np.ndarray]:
     """White/dark reference as an array broadcastable to (H, W, B) — shape (h, w, B) with h, w ∈ {1, H}/{1, W}."""
     if not spec:
         return None
     if spec.lower().endswith(".mat") or is_envi(spec):
         with open_data_file(spec) as other:
-            if isinstance(other, EnviFile):
-                var = "cube"
-            else:
-                var = find_cube_variable(other.variables()) if len(other.variables()) > 1 else list(other.variables())[0]
+            var = "cube" if isinstance(other, EnviFile) else _reference_variable(other, spec, n_bands, kind)
             arr = np.asarray(other.read(var), dtype=np.float32)
-    else:
+    elif spec in mat.variables():
         arr = np.asarray(mat.read(spec), dtype=np.float32)
+    else:
+        raise ValueError(f"The {kind} reference '{spec}' is neither a variable of the data file "
+                         f"({', '.join(mat.variables())}) nor a .mat or ENVI file that exists.")
+    while arr.ndim > 3 and 1 in arr.shape:
+        arr = np.squeeze(arr, axis=arr.shape.index(1))
     shape = arr.shape
     if n_bands not in shape:
         raise ValueError(f"Reference '{spec}' has shape {list(shape)}; none of its axes has {n_bands} bands.")
+    if arr.ndim > 3:
+        raise ValueError(f"Reference '{spec}' has shape {list(shape)}; use one image, one line or one spectrum.")
     b = len(shape) - 1 - list(reversed(shape)).index(n_bands) if shape.count(n_bands) > 1 else shape.index(n_bands)
     arr = np.moveaxis(arr, b, -1)
+
+    def fits(a):
+        return a.shape[0] in (1, H) and a.shape[1] in (1, W)
+
     if arr.ndim == 1:
         return arr.reshape(1, 1, -1)
     if arr.ndim == 2:  # (W, B) line or (1, B)
-        return arr.reshape(1, arr.shape[0], -1)
-    if arr.ndim == 3:
+        arr = arr.reshape(1, arr.shape[0], -1)
+    else:
         # MATLAB references are stored like the cube, so with columns first (W before H) swap them to (H, W);
         # ENVI files are always read as (H, W). If only the other order fits the image, use that one.
-        def fits(a):
-            return a.shape[0] in (1, H) and a.shape[1] in (1, W)
-
         swapped = np.swapaxes(arr, 0, 1)
         columns_first = axes.index("W") < axes.index("H") and not is_envi(spec)
         first, second = (swapped, arr) if columns_first else (arr, swapped)
-        return second if fits(second) and not fits(first) else first
-    return arr.reshape(-1, arr.shape[-2], arr.shape[-1])[:1]
+        arr = second if fits(second) and not fits(first) else first
+    if not fits(arr):
+        raise ValueError(f"The {kind} reference has {arr.shape[0]}×{arr.shape[1]} pixels (rows × columns), but the image has "
+                         f"{H}×{W}. It must have the same size, or be a single line or a single spectrum.")
+    return arr
 
 
 def _bin2d(block: np.ndarray, b: int) -> np.ndarray:
-    """Average b×b pixels; block has axes (h, w, B) with h, w multiples of b."""
+    """Average b×b pixels, leaving out values that are not finite; block has axes (h, w, B) with h, w multiples of b."""
     if b == 1:
         return block
     h, w, nb = block.shape
-    return block.reshape(h // b, b, w // b, b, nb).mean(axis=(1, 3))
+    tiles = block.reshape(h // b, b, w // b, b, nb)
+    finite = np.isfinite(tiles)
+    if finite.all():
+        return tiles.mean(axis=(1, 3))
+    n = finite.sum(axis=(1, 3))
+    return np.where(n > 0, np.where(finite, tiles, 0).sum(axis=(1, 3)) / np.maximum(n, 1), np.nan).astype(block.dtype)
 
 
 # --------------------------------------------------------------------------- main entry
@@ -454,9 +539,10 @@ def inspect_file(path: str | Path) -> dict:
         variables = mat.variables()
         cube = find_cube_variable(variables)
         shape = variables[cube]
-        name, wl = find_wavelength_variable(mat, variables, shape)
-        n_bands = len(wl) if wl is not None else (127 if 127 in shape else None)
-        axes = detect_axes(shape, n_bands)
+        envi = isinstance(mat, EnviFile)  # its header says which axis holds the bands
+        name, wl = find_wavelength_variable(mat, variables, shape[2:] if envi else shape)
+        n_bands = shape[2] if envi else len(wl) if wl is not None else (127 if 127 in shape else None)
+        axes = "HWB" if envi else detect_axes(shape, n_bands)
     info = {"variables": variables, "cube": cube, "shape": shape, "axes": axes,
             "wavelength_variable": name, "n_bands": n_bands, "format": "ENVI" if is_envi(path) else "MATLAB",
             "white": None, "dark": None}
@@ -470,11 +556,13 @@ def load_data(settings: DataSettings, progress: Progress = None) -> Hyperspectra
     binning = max(1, int(settings.binning))
     notes: List[str] = []
 
-    if not settings.is_reflectance and not settings.white_reference and is_envi(files[0]):
+    # references found next to the data are used for this recording only: the settings stay as they are, so that
+    # the next file of a batch looks for its own
+    white_spec, dark_spec = settings.white_reference, settings.dark_reference
+    if not settings.is_reflectance and not white_spec and is_envi(files[0]):
         white, dark = find_envi_references(files[0])
         if white:
-            settings.white_reference = white
-            settings.dark_reference = settings.dark_reference or dark
+            white_spec, dark_spec = white, dark_spec or dark
             notes.append(f"White/dark references found next to the data: {Path(white).name}"
                          + (f", {Path(dark).name}." if dark else " (no dark reference)."))
     with open_data_file(files[0]) as mat:
@@ -485,7 +573,7 @@ def load_data(settings: DataSettings, progress: Progress = None) -> Hyperspectra
         shape = variables[var]
         wavelengths, wl_notes = _resolve_wavelengths(settings, mat, variables, shape)
         notes += wl_notes
-        axes = (settings.axes or detect_axes(shape, len(wavelengths))).upper()
+        axes = _cube_axes(settings, mat, shape) or detect_axes(shape, len(wavelengths))
         if sorted(axes) not in (sorted("HWB"), sorted("HWBT")) or len(axes) != len(shape):
             raise ValueError(f"Axis order '{axes}' does not fit an array with shape {list(shape)}")
         if shape[axes.index("B")] != len(wavelengths):
@@ -498,8 +586,8 @@ def load_data(settings: DataSettings, progress: Progress = None) -> Hyperspectra
         nB = len(wavelengths)
         white = dark = None
         if not settings.is_reflectance:
-            white = _reference_array(settings.white_reference, mat, axes, nB, H, W)
-            dark = _reference_array(settings.dark_reference, mat, axes, nB, H, W)
+            white = _reference_array(white_spec, mat, axes, nB, H, W, "white")
+            dark = _reference_array(dark_spec, mat, axes, nB, H, W, "dark")
             if white is None:
                 raise ValueError("Raw data needs a white reference (variable name or .mat file).")
 
@@ -541,38 +629,51 @@ def load_data(settings: DataSettings, progress: Progress = None) -> Hyperspectra
 
     total_steps = len(frame_idx) * int(np.ceil((r1 - r0) / rows_per_block))
     step = 0
-    for ti, t in enumerate(frame_idx):
-        fpath = files[t] if len(files) > 1 else files[0]
-        with open_data_file(fpath) as mat:
-            for rb in range(r0, r1, rows_per_block):
-                re_ = min(r1, rb + rows_per_block)
-                index = []
-                for a in axes:
-                    index.append({"H": slice(rb, re_), "W": slice(c0, c1), "B": slice(None),
-                                  "T": slice(t, t + 1) if len(files) == 1 else slice(None)}[a])
-                block = mat.read(var, tuple(index)).astype(np.float32)
-                order = [axes.index(a) for a in "HWB"] + ([axes.index("T")] if "T" in axes else [])
-                block = np.transpose(block, order)
-                if block.ndim == 4:
-                    block = block[..., 0]
-                if not settings.is_reflectance:
-                    wsl = white[_ref_rows(white, rb, re_), _ref_cols(white, c0, c1)]
-                    dsl = dark[_ref_rows(dark, rb, re_), _ref_cols(dark, c0, c1)] if dark is not None else 0.0
-                    denom = wsl - dsl
-                    denom = np.where(np.abs(denom) < 1e-12, np.nan, denom)
-                    block = (block - dsl) / denom
-                block = block + offset
-                finite = np.isfinite(block)
-                n_invalid += int((~finite).sum())
-                n_nonpositive += int((finite & (block <= 0)).sum())
-                good = finite.all(axis=-1)
-                valid_pixels[ti, (rb - r0) // binning:(re_ - r0) // binning] = (
-                    good.reshape(good.shape[0] // binning, binning, Wb, binning).all(axis=(1, 3)))
-                block = np.where(np.isfinite(block) & (block > 0), block, min_refl)
-                out[ti, (rb - r0) // binning:(re_ - r0) // binning] = _bin2d(block, binning)
-                step += 1
-                if progress:
-                    progress(step / total_steps, f"Reading data ({step}/{total_steps})")
+    order = [axes.index(a) for a in "HWB"] + ([axes.index("T")] if "T" in axes else [])
+
+    def read_frame(mat, ti, t):
+        nonlocal n_invalid, n_nonpositive, step
+        if len(files) > 1 and tuple(mat.variables().get(var, ())) != tuple(shape):
+            raise ValueError(f"{Path(files[t]).name}: expected '{var}' with shape {list(shape)} as in {Path(files[0]).name}, "
+                             f"found {list(mat.variables().get(var, ())) or 'no such variable'}.")
+        for rb in range(r0, r1, rows_per_block):
+            re_ = min(r1, rb + rows_per_block)
+            index = []
+            for a in axes:
+                index.append({"H": slice(rb, re_), "W": slice(c0, c1), "B": slice(None),
+                              "T": slice(t, t + 1) if len(files) == 1 else slice(None)}[a])
+            block = np.transpose(mat.read(var, tuple(index)).astype(np.float32), order)
+            if block.ndim == 4:
+                block = block[..., 0]
+            if not settings.is_reflectance:
+                wsl = white[_ref_rows(white, rb, re_), _ref_cols(white, c0, c1)]
+                dsl = dark[_ref_rows(dark, rb, re_), _ref_cols(dark, c0, c1)] if dark is not None else 0.0
+                denom = wsl - dsl
+                denom = np.where(np.abs(denom) < 1e-12, np.nan, denom)
+                block = (block - dsl) / denom
+            block = block + offset
+            finite = np.isfinite(block)
+            n_invalid += int(finite.size - np.count_nonzero(finite))
+            good = finite.all(axis=-1)
+            rows = slice((rb - r0) // binning, (re_ - r0) // binning)
+            valid_pixels[ti, rows] = good.reshape(good.shape[0] // binning, binning, Wb, binning).all(axis=(1, 3))
+            # average first and replace afterwards: replacing single noisy values would brighten dark pixels
+            block = _bin2d(block, binning)
+            positive = np.isfinite(block) & (block > 0)
+            n_nonpositive += int(np.count_nonzero(np.isfinite(block) & ~positive))
+            out[ti, rows] = np.where(positive, block, min_refl)
+            step += 1
+            if progress:
+                progress(step / total_steps, f"Reading data ({step}/{total_steps})")
+
+    if len(files) == 1:
+        with open_data_file(files[0]) as mat:  # once for all frames
+            for ti, t in enumerate(frame_idx):
+                read_frame(mat, ti, t)
+    else:
+        for ti, t in enumerate(frame_idx):
+            with open_data_file(files[t]) as mat:
+                read_frame(mat, ti, t)
 
     if binning > 1:
         notes.append(f"Binned {binning}×{binning}: working image is {Hb}×{Wb} pixels.")
@@ -602,18 +703,8 @@ def _ref_cols(ref: np.ndarray, c0: int, c1: int):
 
 
 def read_spectrum_file(path: str | Path) -> Tuple[np.ndarray, np.ndarray]:
-    """Two-column text/CSV file (wavelength_nm, value); header lines are skipped."""
-    rows = []
-    with Path(path).open("r", encoding="utf-8-sig") as fh:
-        for line in fh:
-            s = line.strip()
-            if not s or s[0] in "#%":
-                continue
-            parts = s.replace(",", " ").replace(";", " ").split()
-            try:
-                rows.append((float(parts[0]), float(parts[1])))
-            except (ValueError, IndexError):
-                continue
+    """Two-column text/CSV file (wavelength_nm, value), with decimal points or decimal commas; header lines are skipped."""
+    rows = two_columns(read_text(path).splitlines(), Path(path).name)
     if len(rows) < 2:
         raise ValueError(f"{path}: expected two numeric columns (wavelength, value)")
     a = np.array(rows)

@@ -82,9 +82,9 @@ jobs:
       - name: Source tests
         run: .\.venv-build\Scripts\python.exe -m pytest -q -p no:cacheprovider tests/test_core.py tests/test_platform.py tests/test_guide.py::test_readme_html_is_up_to_date
 
-      - name: Source tests of the GUI (reported, but do not stop the build)
+      - name: Source tests of the GUI, files and settings (reported, but do not stop the build)
         continue-on-error: true
-        run: .\.venv-build\Scripts\python.exe -m pytest -q -p no:cacheprovider tests/test_gui.py tests/test_guide.py
+        run: .\.venv-build\Scripts\python.exe -m pytest -q -p no:cacheprovider tests/test_gui.py tests/test_guide.py tests/test_window_fixes.py tests/test_files_and_settings.py
 
       - name: Build the application (PyInstaller)
         run: |
