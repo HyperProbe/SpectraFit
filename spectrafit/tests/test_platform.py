@@ -14,7 +14,7 @@ import pytest
 from spectrafit import launcher, parallel, paths
 from spectrafit.config import Config
 from spectrafit.io import load_data, resolve_files
-from spectrafit.synthetic import write_envi
+from number_cubes import write_envi
 
 
 @pytest.fixture

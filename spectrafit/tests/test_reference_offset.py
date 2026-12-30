@@ -7,7 +7,7 @@ from spectrafit.chromophores import ChromophoreLibrary, absorption_matrix
 from spectrafit.config import Config, DELTA_P1_MODEL, LINEAR_SLOPE_MODEL
 from spectrafit.model import Problem, fit
 from spectrafit.pipeline import run
-from spectrafit.synthetic import write_mat
+from number_cubes import write_mat
 
 NAMES = ["HbO2", "HHb", "oxCCO", "redCCO", "water", "fat"]
 WL = np.arange(530.0, 751.0, 5.0)
@@ -157,7 +157,7 @@ def test_references_follow_the_axis_order(tmp_path, axes, shape, line):
 
 
 def test_empirical_scattering_is_labelled_as_empirical(tmp_path):
-    from spectrafit.synthetic import make_cube
+    from number_cubes import make_cube
 
     s = make_cube(shape=(6, 6), mode="free_scattering", a0=5)
     write_mat(tmp_path / "c.mat", s["cube"], s["wavelengths"])
@@ -171,14 +171,14 @@ def test_empirical_scattering_is_labelled_as_empirical(tmp_path):
         assert "empirical scattering term" in res.pixel_fit(res_data(cfg), 0, 1, 1)["components"]
 
 
-def test_example_is_recovered_with_its_settings(tmp_path):
-    from spectrafit.cli import main
-
-    assert main(["example", str(tmp_path)]) == 0
-    truth = np.load(tmp_path / "example_truth.npz")
-    cfg = Config.load(tmp_path / "example_settings.yaml")
-    cfg.solver.cores = 1
+def test_default_settings_recover_known_changes(tmp_path):
+    """The whole program with its default settings: read a file, fit, and compare with the known changes."""
+    dc, db, g = truth(400)
+    dc[0], db[0], g[0] = 0, 0, 0
+    noise = np.random.default_rng(1).normal(0, 0.001, (400, WL.size))
+    write_mat(tmp_path / "c.mat", (0.3 * np.exp(-spectra(dc, db, g)) * (1 + noise)).reshape(1, 20, 20, -1), WL)
+    cfg = Config()
+    cfg.data.file, cfg.reference.pixel, cfg.solver.cores = str(tmp_path / "c.mat"), [0, 0], 1
     res = run(cfg)
-    assert 0 < res_data(cfg).cube.min() and res_data(cfg).cube.max() < 1
-    for k in ("HbO2", "HHb"):
-        assert np.nanpercentile(np.abs(res.maps[k] - truth[k]), 95) < 0.03 * np.ptp(truth[k])
+    for k, name in enumerate(("HbO2", "HHb")):
+        assert np.nanpercentile(np.abs(res.maps[name].ravel() - dc[:, k]), 95) < 0.1 * np.ptp(dc[:, k])

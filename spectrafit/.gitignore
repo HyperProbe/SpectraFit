@@ -2,7 +2,6 @@
 __pycache__/
 .pytest_cache/
 spectrafit_results/
-spectrafit_example/
 artifacts/
 build/
 # the repository root ignores every "data" folder; the package data must be versioned

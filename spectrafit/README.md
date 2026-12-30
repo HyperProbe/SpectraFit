@@ -2,9 +2,9 @@
 
 SpectraFit turns hyperspectral images into maps of chromophore concentrations (oxy- and deoxyhaemoglobin, cytochrome-c-oxidase, water, fat, and any absorber you add) using the modified Beer–Lambert law, or a physical model of diffuse reflectance (δ-P1) that gives every pixel its own optical pathlength. It has a graphical interface built on the [napari](https://napari.org) image viewer, and every analysis is saved as a small settings file so it can be repeated exactly.
 
-![SpectraFit after fitting the simulated example](docs/screenshot.png)
+![The SpectraFit window](docs/screenshot.png)
 
-_SpectraFit after fitting a simulated example. **1** The five tabs with all settings, used from left to right. **2** The image with the chosen map, here the change in total haemoglobin (ΔHbT); the cyan cross is the reference pixel, the small square the inspected pixel. **3** The Fit inspector: measured and fitted attenuation of the inspected pixel, with the contribution of each chromophore. **4** The result maps: click a name to show it._
+_The SpectraFit window after a fit (the picture shows simulated data). **1** The five tabs with all settings, used from left to right. **2** The image with the chosen map, here the change in total haemoglobin (ΔHbT); the cyan cross is the reference pixel, the small square the inspected pixel. **3** The Fit inspector: measured and fitted attenuation of the inspected pixel, with the contribution of each chromophore. **4** The result maps: click a name to show it._
 
 ---
 
@@ -203,7 +203,6 @@ spectrafit run my_settings.yaml     # run without the interface
 spectrafit run my_settings.yaml --batch "/data/session3/*.mat"   # same settings on every file
 spectrafit new-config               # write a commented settings file to edit
 spectrafit chromophores             # list available chromophores
-spectrafit example ~/spectrafit_example   # simulated test image, its true maps and matching settings
 ```
 
 Paths in a settings file are relative to the file. Pixel coordinates are [row, column] in the original image (before crop and binning), so a settings file stays valid when binning changes.
@@ -212,9 +211,9 @@ Paths in a settings file are relative to the file. Pixel coordinates are [row, c
 
 ## 5. Things to know about accuracy
 
-* **Water and fat are barely constrained below ~750 nm.** Their absorption there is tiny, and it can be traded against the scattering slope and the offset. In the simulated example (`spectrafit example`; 530–750 nm, noise 0.1 %) their standard errors are about 10 % and 360 % of the typical tissue content, the program warns about fat, and about one pixel in eight is flagged because fat reaches zero. Holding both at their baseline (*Hold at baseline*: `water, fat`) avoids this. Use a range extending into the near infrared (e.g. 500–900 nm) if water and fat matter.
+* **Water and fat are barely constrained below ~750 nm.** Their absorption there is tiny, and it can be traded against the scattering slope and the offset. The run notes give their standard errors and warn when these are large, and pixels where one of them reaches zero are flagged. Holding both at their baseline (*Hold at baseline*: `water, fat`) avoids this. Use a range extending into the near infrared (e.g. 500–900 nm) if water and fat matter.
 * **Check the standard errors** before interpreting a chromophore map: the run notes list the typical standard error of each chromophore, and a map whose values are not much larger than it is noise. The per-pixel `se_*` maps are in the saved results but not in the map list: they all show the pattern of the fit-residual map, each scaled by its own factor (the error at a pixel is its residual times a factor set by the model), so the residual map shows *where* the fit is less certain and the number shows *how much* for each chromophore.
-* **Haemoglobins** are well determined in 530–750 nm, **CCO** less so. On the example, ΔHbO2 is recovered to within 1 % of its range; the much smaller CCO changes have a typical error of about 10 % of their range (up to about 40 % in the worst 5 % of pixels). The example is made with the same δ-P1 model that fits it, so this shows that the fit works, not how accurate the model is in real tissue. Against Monte Carlo simulations of homogeneous tissue the δ-P1 model gives haemoglobin changes about 10–15 % too large, and a wrong assumed μs′ scales all concentrations with it.
+* **Haemoglobins** are well determined in 530–750 nm, **CCO** less so. Check the standard errors in the run notes before interpreting a CCO map. Against Monte Carlo simulations of homogeneous tissue the δ-P1 model gives haemoglobin changes about 10–15 % too large, and a wrong assumed μs′ scales all concentrations with it.
 * **Binning** reduces noise as well as run time; 4×4 is a good start for 2048×2048 images.
 * **The δ-P1 reflectance model fixes ratios, not scale, on its own.** Its concentrations and pathlengths are as accurate as the anchor (the held μs′ amplitude, or held chromophores); StO₂ is not affected. On simulated tissue with 0.5 % noise, whose μs′ differed from the assumed value by 18 % (median), holding a gave haemoglobin errors of the same size (median 15–18 %) and StO₂ within 0.5 percentage points; holding water with a fit range of 530–1000 nm gave 1–3 %.
 * **Speed** for 512×512 pixels (2048² binned 4×): linear models take under 1 s. *a and b free* takes about 70 s on one core plus about 90 s for the a₀/b₀ grid search (skip it by entering a₀, b₀); both run on several cores, which on two cores halves the time and on an 8-core laptop should cut it 4–6 times. The δ-P1 reflectance model takes about two thirds of the time of *a and b free* and needs no grid search. Reading a 2 GB 2048×2048×127 file with binning takes a few seconds and about 0.4 GB of memory.
@@ -240,6 +239,6 @@ Calling SpectraFit from your own Python script: the multi-core fit starts worker
 
 Run the tests with `pip install -e ".[gui,test]" pytest-qt` and `python -m pytest` (on a Linux server without a screen: `xvfb-run -a python -m pytest`).
 
-**User guide and screenshot.** Edit only this `README.md`. Then run `python tools/build_guide.py`, which writes `README.html` (the guide in the release zip, which opens with a double-click) and the identical `src/spectrafit/data/README.html` shipped inside installed packages. A test fails if either copy is out of date. `python tools/make_screenshot.py` remakes `docs/screenshot.png` from the simulated example; with `--data FILE --ref ROW COL --credit "…"` it uses a real image instead. `README.md`, `docs/`, `tools/` and `tests/` are left out of the release zip (`.gitattributes`).
+**User guide and screenshot.** Edit only this `README.md`. Then run `python tools/build_guide.py`, which writes `README.html` (the guide in the release zip, which opens with a double-click) and the identical `src/spectrafit/data/README.html` shipped inside installed packages. A test fails if either copy is out of date. `python tools/make_screenshot.py --data FILE --ref ROW COL --credit "…"` remakes `docs/screenshot.png` from a recording; `--credit` is the note shown on the picture. `README.md`, `docs/`, `tools/` and `tests/` are left out of the release zip (`.gitattributes`).
 
 **Windows application.** How the Windows installer and portable ZIP are built and checked is described in the [Windows packaging guide](https://github.com/HyperProbe/SpectraFit/blob/main/spectrafit/packaging/windows/README.md).

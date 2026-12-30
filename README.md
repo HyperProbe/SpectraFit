@@ -15,7 +15,7 @@ This repository holds two kinds of things:
 >
 > The user guide explains installation step by step: [spectrafit/README.md](spectrafit/README.md#1-installing).
 
-![The SpectraFit application after fitting a simulated example](spectrafit/docs/screenshot.png)
+![The SpectraFit window after a fit](spectrafit/docs/screenshot.png)
 
 ## What is where
 

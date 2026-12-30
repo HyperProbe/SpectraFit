@@ -1,4 +1,4 @@
-"""Command line:  spectrafit gui | run | new-config | example | chromophores"""
+"""Command line:  spectrafit gui | run | new-config | chromophores"""
 
 from __future__ import annotations
 
@@ -57,36 +57,6 @@ def cmd_new_config(args) -> int:
     return 0
 
 
-def cmd_example(args) -> int:
-    from .synthetic import make_cube, write_mat
-
-    folder = Path(args.folder)
-    folder.mkdir(parents=True, exist_ok=True)
-    # simulated tissue with blood vessels, uneven brightness and the default tissue optics (same model as the default fit)
-    from .config import DELTA_P1_MODEL, TissueSettings
-
-    t = TissueSettings()
-    sim = make_cube(shape=(160, 160), mode=DELTA_P1_MODEL, a0=t.a, b0=t.b, noise=0.001, seed=3,
-                    realistic=True, pattern="tissue")
-    ref_r, ref_c = (int(v) for v in sim["reference_pixel"])
-    write_mat(folder / "example_cube.mat", sim["cube"], sim["wavelengths"])
-    import numpy as np
-
-    np.savez_compressed(folder / "example_truth.npz",
-                        **{k: v for k, v in sim.items() if k not in ("cube",)})
-    src = Path(str(resources.files("spectrafit") / "data" / "config_template.yaml"))
-    text = src.read_text(encoding="utf-8").replace("file: my_measurement.mat", "file: example_cube.mat")
-    text = text.replace("pixel: [100, 100]", f"pixel: [{ref_r}, {ref_c}]").replace("binning: 4 ", "binning: 1 ")
-    (folder / "example_settings.yaml").write_text(text, encoding="utf-8")
-    print(f"Example data written to {folder}:")
-    print(f"  example_cube.mat        simulated 160×160 tissue image with blood vessels, 385–1015 nm, "
-          f"reference pixel at row {ref_r}, col {ref_c}")
-    print("  example_truth.npz       the true maps used to simulate it")
-    print("  example_settings.yaml   settings to analyse it")
-    print(f"Try:  spectrafit run {folder / 'example_settings.yaml'}    or open it in the GUI")
-    return 0
-
-
 def cmd_chromophores(args) -> int:
     from .chromophores import ChromophoreLibrary, user_dir
 
@@ -132,13 +102,11 @@ def main(argv=None) -> int:
     n = sub.add_parser("new-config", help="write a commented settings file to edit")
     n.add_argument("path", nargs="?", default="spectrafit_settings.yaml")
     n.add_argument("--force", action="store_true")
-    e = sub.add_parser("example", help="create a synthetic example dataset with settings")
-    e.add_argument("folder", nargs="?", default="spectrafit_example")
     sub.add_parser("chromophores", help="list available chromophores")
     args = p.parse_args(argv)
     if args.cmd is None:
         args.cmd, args.config = "gui", None
-    return {"gui": cmd_gui, "run": cmd_run, "new-config": cmd_new_config, "example": cmd_example,
+    return {"gui": cmd_gui, "run": cmd_run, "new-config": cmd_new_config,
             "chromophores": cmd_chromophores}[args.cmd](args)
 
 

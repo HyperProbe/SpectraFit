@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 from importlib.metadata import version
 from pathlib import Path
 
@@ -13,9 +14,11 @@ from spectrafit.chromophores import Chromophore, ChromophoreLibrary, absorption_
 from spectrafit.config import Config
 from spectrafit.pathlength import global_pathlength
 from spectrafit.pipeline import run
-from spectrafit.synthetic import make_cube, write_envi, write_mat
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from number_cubes import make_cube, write_envi, write_mat  # noqa: E402
+
 FIXTURES = ROOT / ".windows-baseline/step4-fixtures"
 
 

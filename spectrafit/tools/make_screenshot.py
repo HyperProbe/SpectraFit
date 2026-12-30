@@ -2,7 +2,6 @@
 
 Run from the spectrafit folder (on Linux without a screen: xvfb-run -a python tools/make_screenshot.py):
 
-    python tools/make_screenshot.py                       # simulated example (default)
     python tools/make_screenshot.py --data FILE_OR_FOLDER --ref ROW COL --credit "Image: ..."
 
 It opens the app, loads the data, fits it, shows the ΔHbT map, inspects one vessel pixel,
@@ -13,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import tempfile
 import time
 from pathlib import Path
 
@@ -56,27 +54,17 @@ def _annotate(img, boxes, badges, note):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--data", help="data file or folder (default: the simulated example)")
-    ap.add_argument("--ref", nargs=2, type=int, metavar=("ROW", "COL"), help="reference pixel (original image)")
+    ap.add_argument("--data", required=True, help="a real recording: data file or folder")
+    ap.add_argument("--ref", nargs=2, type=int, required=True, metavar=("ROW", "COL"), help="reference pixel (original image)")
     ap.add_argument("--settings", help="settings file to load instead of the defaults")
-    ap.add_argument("--credit", default=None, help="note shown on the image (default: 'Simulated data')")
+    ap.add_argument("--credit", default=None, help="note shown on the image, e.g. the source of the recording")
     ap.add_argument("--out", default=str(OUT))
     args = ap.parse_args()
 
     import napari
     from qtpy.QtWidgets import QApplication
 
-    from spectrafit.cli import main as cli
     from spectrafit.napari_plugin.widget import SpectraFitWidget, simplify_window
-
-    work = Path(tempfile.mkdtemp())
-    settings = args.settings
-    if args.data is None:
-        cli(["example", str(work)])
-        settings = str(work / "example_settings.yaml")
-        note = args.credit or "Simulated data"
-    else:
-        note = args.credit
 
     viewer = napari.Viewer(title="SpectraFit")
     simplify_window(viewer)
@@ -98,20 +86,18 @@ def main():
             pump(0.2)
         pump(0.6)
 
-    if settings:
-        w.load_settings(settings)
-    if args.data:
-        w.file_edit.setText(args.data)
-        from spectrafit.io import resolve_files
+    if args.settings:
+        w.load_settings(args.settings)
+    w.file_edit.setText(args.data)
+    from spectrafit.io import resolve_files
 
-        w._inspect(resolve_files(args.data)[0])
+    w._inspect(resolve_files(args.data)[0])
     w.autosave.setChecked(False)
     w.out_edit.setText("spectrafit_results")
     w._load_data()
     wait()
-    if args.ref:
-        w.ref_row.setValue(args.ref[0])
-        w.ref_col.setValue(args.ref[1])
+    w.ref_row.setValue(args.ref[0])
+    w.ref_col.setValue(args.ref[1])
     w._ref_confirmed = True
     w._run_fit()
     wait()
@@ -149,7 +135,7 @@ def main():
               2: (x2 + w2 - 28, y2 + 28),  # top-right of the image area (black)
               3: (x3 + 26, y3 + 26),  # top-left of the plot (white margin)
               4: (x4 + int(0.62 * w4), y4 - 21)}  # above the list, between its title and 'side by side'
-    im = _annotate(img, boxes, badges, note)
+    im = _annotate(img, boxes, badges, args.credit)
     if im.width > 1400:
         im = im.resize((1400, round(im.height * 1400 / im.width)))
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)

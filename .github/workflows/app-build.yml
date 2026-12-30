@@ -73,25 +73,11 @@ jobs:
           bash SpectraFit-app/install.sh
           if [ "$RUNNER_OS" = macOS ]; then test -x "$HOME/Desktop/SpectraFit.command"; else test -f "$HOME/.local/share/applications/spectrafit.desktop"; fi
 
-      - name: The installed program has the right version and recovers the example
+      - name: The installed program has the right version
         run: |
           want=$(sed -n 's/^version = "\(.*\)"/\1/p' SpectraFit-app/pyproject.toml)
-          "$HOME/$PY/spectrafit" example "$RUNNER_TEMP/example"
-          "$HOME/$PY/spectrafit" run "$RUNNER_TEMP/example/example_settings.yaml" -o "$RUNNER_TEMP/results"
-          WANT="$want" "$HOME/$PY/python" - <<'PY'
-          import os
-
-          import numpy as np
-          import spectrafit
-
-          assert spectrafit.__version__ == os.environ["WANT"], spectrafit.__version__
-          tmp = os.environ["RUNNER_TEMP"]
-          fit, truth = np.load(f"{tmp}/results/results.npz"), np.load(f"{tmp}/example/example_truth.npz")
-          for k in ("HbO2", "HHb"):
-              error = np.nanpercentile(np.abs(fit[k] - truth[k]), 95) / np.ptp(truth[k])
-              print(f"{k}: 95 % of the pixels within {100 * error:.2f} % of the range")
-              assert error < 0.03
-          PY
+          "$HOME/$PY/spectrafit" chromophores
+          WANT="$want" "$HOME/$PY/python" -c 'import os, spectrafit; assert spectrafit.__version__ == os.environ["WANT"], spectrafit.__version__'
 
       - name: Install the test tools
         run: |

@@ -3,7 +3,7 @@
 # GitHub release. Start it by hand: Actions → "Windows build" → Run workflow.
 #
 # Differences from a build on a lab computer:
-# - The private real-data baseline is replaced by the simulated example (prepare_ci_baseline.py);
+# - The private real-data baseline is replaced by a cube of computed numbers (prepare_ci_baseline.py);
 #   the check is the same: the built program must reproduce the source results.
 # - The VM has no graphics card, so Mesa (software OpenGL) is installed system-wide for the GUI checks.
 #   It is not part of the application.

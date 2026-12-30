@@ -1,4 +1,4 @@
-"""Tests on synthetic data with known answers."""
+"""Tests on number cubes with known answers."""
 
 import math
 from pathlib import Path
@@ -12,7 +12,7 @@ from spectrafit.config import Config
 from spectrafit.io import load_data
 from spectrafit.pathlength import global_pathlength
 from spectrafit.pipeline import run
-from spectrafit.synthetic import make_cube, write_mat
+from number_cubes import make_cube, write_mat
 
 CHROMS = ["HbO2", "HHb", "oxCCO", "redCCO", "water", "fat"]
 
@@ -709,7 +709,7 @@ def test_parallel_matches_serial(tmp_path):
 # ------------------------------------------------------------------ ENVI (HELICOID format)
 @pytest.mark.parametrize("interleave", ["bil", "bip", "bsq"])
 def test_envi_layouts(tmp_path, interleave):
-    from spectrafit.synthetic import write_envi
+    from number_cubes import write_envi
 
     sim = make_cube(shape=(12, 10), mode="no_scattering", realistic=True)
     cube = sim["cube"][0].astype(np.float32)
@@ -723,7 +723,7 @@ def test_envi_layouts(tmp_path, interleave):
 
 def test_helicoid_layout_raw_counts(tmp_path):
     """A HELICOID sample folder: 12-bit counts, one-line white/dark references, old Mac line endings."""
-    from spectrafit.synthetic import write_envi
+    from number_cubes import write_envi
 
     rng = np.random.default_rng(3)
     H, W, B = 16, 14, 127
@@ -756,7 +756,7 @@ def test_helicoid_layout_raw_counts(tmp_path):
 
 
 def test_helicoid_fit_runs(tmp_path):
-    from spectrafit.synthetic import write_envi
+    from number_cubes import write_envi
 
     sim = make_cube(shape=(20, 20), mode="fixed_b", fixed_b=1.2, seed=4, realistic=True,
                     wavelengths=np.linspace(400.5, 1000.7, 826))
@@ -766,35 +766,6 @@ def test_helicoid_fit_runs(tmp_path):
     res = run(cfg)
     assert res.wavelengths.size > 290  # every HELICOID band in 530–750 nm is used
     assert _rel_err(res.maps["HbO2"][0], sim["HbO2"][0]) < 2e-3
-
-
-def test_tissue_example_is_physical_and_recoverable(tmp_path):
-    """The vessel pattern stays a valid reflectance (0..1) and its haemoglobin maps are recovered."""
-    sim = make_cube(shape=(48, 48), mode="no_scattering", seed=3, realistic=True, pattern="tissue")
-    R = sim["cube"]
-    assert R.min() >= 0 and R.max() < 1
-    r, c = sim["reference_pixel"]
-    hbt = sim["HbO2"][0] + sim["HHb"][0]
-    assert hbt[r, c] == 0 and hbt.min() > -1e-4 and hbt.max() > 1e-3  # blood only adds absorption
-    cfg = Config()
-    cfg.data.file = str(write_mat(tmp_path / "t.mat", R, sim["wavelengths"]))
-    cfg.data.binning = 1
-    cfg.reference.type, cfg.reference.pixel = "pixel", [int(r), int(c)]
-    cfg.chromophores.names = ["HbO2", "HHb", "oxCCO", "redCCO", "water", "fat"]
-    cfg.model.mode, cfg.pathlength.mode = "no_scattering", "constant"
-    res = run(cfg)
-    for k in ("HbO2", "HHb"):
-        assert np.nanmax(np.abs(res.maps[k] - sim[k])) < 0.02 * np.ptp(sim[k])
-
-
-def test_example_command_writes_tissue_example(tmp_path):
-    from spectrafit.cli import main
-
-    assert main(["example", str(tmp_path)]) == 0
-    truth = np.load(tmp_path / "example_truth.npz")
-    r, c = truth["reference_pixel"]
-    text = (tmp_path / "example_settings.yaml").read_text()
-    assert f"pixel: [{r}, {c}]" in text
 
 
 def test_held_chromophore_names_ignore_case(tmp_path):
