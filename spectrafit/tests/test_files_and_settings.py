@@ -13,7 +13,7 @@ from spectrafit.chromophores import (Chromophore, ChromophoreLibrary, absorption
                                      write_chromophore_file)
 from spectrafit.cli import _batch_names, main
 from spectrafit.config import DELTA_P1_MODEL, Config, DataSettings
-from spectrafit.io import detect_axes, inspect_file, load_data, read_spectrum_file
+from spectrafit.io import detect_axes, inspect_file, load_data, read_reference_spectrum, read_spectrum_file, resolve_files
 from spectrafit.pipeline import _file_names, fresh_folder, run
 
 WL = np.arange(385.0, 1015.1, 5.0)
@@ -372,3 +372,296 @@ def test_older_settings_files_keep_their_baselines():
 
     d = yaml.safe_load((resources.files("spectrafit") / "data" / "config_template.yaml").read_text(encoding="utf-8"))
     assert Config.from_dict(d).chromophores == Config().chromophores
+
+
+# ------------------------------------------------------------------ 0.5.1
+@pytest.mark.parametrize("text", ["600,0.5 # peak\n605,0.6\n", "600,0.5,blue sky\n605,0.6,red\n", "600,0.5 my note\n605,0.6\n",
+                                  "600 0,5 # peak\n605 0,6\n", "600;0,5;blue sky\n605;0,6;red\n", "600\t0.5\tblue sky\n605\t0.6\t\n"])
+def test_text_after_the_numbers_is_ignored(tmp_path, text):
+    (tmp_path / "s.csv").write_text(text, encoding="utf-8")
+    np.testing.assert_allclose(read_spectrum_file(tmp_path / "s.csv"), [[600, 605], [0.5, 0.6]])
+
+
+def test_whole_numbers_and_a_text_column(tmp_path):
+    """Two numbers and a text: the commas can only separate columns. Three numbers stay ambiguous."""
+    (tmp_path / "s.csv").write_text("600,10,blue sky\n605,20,red\n", encoding="utf-8")
+    np.testing.assert_allclose(read_spectrum_file(tmp_path / "s.csv"), [[600, 605], [10, 20]])
+    (tmp_path / "s.csv").write_text("600,0,0123,blue\n605,0,0456,red\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="could separate columns"):
+        read_spectrum_file(tmp_path / "s.csv")
+
+
+@pytest.mark.parametrize("text", ["600;1.234,5\n605;1,234.5\n", "600;1.234,5\n605;0.5\n", "600;1,234.5\n605;0,5\n"])
+def test_two_ways_of_writing_numbers_in_one_file_are_refused(tmp_path, text):
+    (tmp_path / "s.csv").write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match="decimal point and others a decimal comma"):
+        read_spectrum_file(tmp_path / "s.csv")
+
+
+@pytest.mark.parametrize("name,text", [
+    ("header.csv", "wavelength (nm)\n" + "\n".join(f"{w:g}" for w in WL)), ("row.csv", ",".join(f"{w:g}" for w in WL)),
+    ("comma.csv", "nm\n" + "\n".join(f"{w:.1f}".replace(".", ",") for w in WL)), ("spaces.txt", " ".join(f"{w:.3e}" for w in WL)),
+    ("semicolon.csv", ";".join(f"{w:.1f}".replace(".", ",") for w in WL))])
+def test_wavelength_files(tmp_path, name, text):
+    write_mat(tmp_path / "c.mat", cube()[None], WL + 1)  # the file is used, not the variable
+    (tmp_path / name).write_text(text, encoding="utf-8")
+    np.testing.assert_allclose(data(tmp_path / "c.mat", wavelengths=str(tmp_path / name)).wavelengths, WL)
+    (tmp_path / name).write_text("nm\n400\n405\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="127 wavelengths.*It has 2"):
+        data(tmp_path / "c.mat", wavelengths=str(tmp_path / name))
+
+
+def test_names_with_dots_and_capital_extensions(tmp_path):
+    c = cube()
+    write_envi(tmp_path / "x", c, WL, dtype="<f4")
+    binary = next(p for p in tmp_path.glob("x*") if p.suffix.lower() != ".hdr")
+    hdr = next(tmp_path.glob("x*.hdr"))
+    for stem, ext, head in (("scan.01", ".img", ".hdr"), ("scan.02", "", ".hdr"), ("scan03", ".RAW", ".HDR")):
+        folder = tmp_path / stem
+        folder.mkdir()
+        shutil.copy(binary, folder / (stem + ext))
+        shutil.copy(hdr, folder / (stem + head))
+        for opened in (folder / (stem + head), folder / (stem + ext), folder):
+            np.testing.assert_allclose(data(opened).cube[0], c)
+    folder = tmp_path / "other"
+    folder.mkdir()
+    shutil.copy(hdr, folder / "scan.01.hdr")
+    shutil.copy(binary, folder / "scan.raw")  # belongs to another recording
+    with pytest.raises(FileNotFoundError, match="scan.01"):
+        data(folder / "scan.01.hdr")
+    folder = tmp_path / "frames"
+    folder.mkdir()
+    for n in ("a1.MAT", "a2.mat"):
+        shutil.copy(write_mat(tmp_path / "c.mat", c[None], WL), folder / n)
+    (folder / "backup.mat").mkdir()  # a folder is not a recording
+    assert [f[-6:] for f in resolve_files(str(folder))] == ["a1.MAT", "a2.mat"]
+
+
+def test_one_frame_and_wrong_frames(tmp_path):
+    c = np.stack([cube(seed=t) for t in range(5)])
+    write_mat(tmp_path / "ts.mat", c, WL)
+    d = data(tmp_path / "ts.mat", frames=[2])
+    assert d.frame_numbers == [2]
+    np.testing.assert_allclose(d.cube[0], c[2])
+    assert data(tmp_path / "ts.mat", frames=[1, None, 2]).frame_numbers == [1, 3]
+    with pytest.raises(ValueError, match="No frames selected"):
+        data(tmp_path / "ts.mat", frames=[5])
+
+
+@pytest.mark.parametrize("section,name,value", [
+    ("model", "lambda0", 0), ("model", "a_max", -1), ("model", "b_max", 0), ("model", "a_max", float("inf")), ("solver", "b_step", 0),
+    ("solver", "chunk_size", 0), ("data", "min_reflectance", -1), ("data", "frames", [0, 5, 0]), ("data", "binning", True),
+    ("data", "frames", 2), ("reference", "frame", 2), ("spectral", "exclude", [600, 610]), ("spectral", "range", 530),
+    ("data", "binning", float("nan")), ("data", "binning", float("inf")), ("model", "b_max", "nan")])
+def test_impossible_settings_are_named(section, name, value):
+    with pytest.raises(ValueError, match=f"{section}.{name}"):
+        Config.from_dict({section: {name: value}})
+
+
+@pytest.mark.parametrize("n", [0.5, -1])
+def test_the_refractive_index_is_checked_for_the_pathlength_too(n):
+    d = {"model": {"mode": "no_scattering"}, "pathlength": {"mode": "delta_p1", "tissue": {"n": n}}}
+    with pytest.raises(ValueError, match="pathlength.tissue.n"):
+        Config.from_dict(d)
+    d["pathlength"]["mode"] = "constant"  # not used
+    Config.from_dict(d)
+
+
+def test_a_white_reference_along_the_rows(tmp_path):
+    """A line of white values is laid along the side of the image it fits; for a square image the notes say which."""
+    R = cube()
+    for H, W in ((6, 7), (7, 6)):
+        R = cube((H, W))
+        rows, cols = (np.linspace(1, 2, n)[:, None] * np.linspace(900, 1100, WL.size) for n in (H, W))
+        for line, lamp in ((rows, rows[:, None]), (cols, cols[None])):
+            write_mat(tmp_path / "raw.mat", (R * lamp)[None].astype("f4"), WL)
+            savemat(tmp_path / "white.mat", {"white": line})
+            d = data(tmp_path / "raw.mat", is_reflectance=False, white_reference=str(tmp_path / "white.mat"))
+            np.testing.assert_allclose(d.cube[0], R, rtol=1e-5)
+    R, line = cube((6, 6)), np.linspace(1, 2, 6)[:, None] * np.full(WL.size, 1000.0)
+    for stored, lamp, told in ((line, line[None], True), (line[:, None], line[:, None], False), (line[None], line[None], False)):
+        write_mat(tmp_path / "raw.mat", (R * lamp)[None].astype("f4"), WL)
+        savemat(tmp_path / "white.mat", {"white": stored})
+        d = data(tmp_path / "raw.mat", is_reflectance=False, white_reference=str(tmp_path / "white.mat"))
+        np.testing.assert_allclose(d.cube[0], R, rtol=1e-5)
+        assert any("one value per column" in n and "6×1×127" in n for n in d.notes) == told
+
+
+def test_reference_spectra_follow_the_cube(tmp_path):
+    """A bare spectrum with one value per band is on the wavelengths of the cube, also with 79 or 127 bands."""
+    for n in (79, 127):
+        wl = np.linspace(400, 1000, n)
+        np.save(tmp_path / "ref.npy", np.linspace(0.2, 0.5, n))
+        np.testing.assert_allclose(read_reference_spectrum(tmp_path / "ref.npy", wl)[0], wl)
+    np.save(tmp_path / "ref.npy", np.linspace(0.2, 0.5, 79))
+    assert read_reference_spectrum(tmp_path / "ref.npy", WL)[0][[0, -1]].tolist() == [510, 900]
+
+
+@pytest.mark.parametrize("binning", [1, 2])
+def test_dead_bands_count_only_inside_the_fit_range(tmp_path, binning):
+    sim = make_cube(shape=(8, 8), mode="no_scattering", realistic=True)
+    c = sim["cube"][0].copy()
+    wl = sim["wavelengths"]
+    c[:4, :, 0] = np.nan  # 385 nm, in half of the image
+    c[7, 7, np.argmin(np.abs(wl - 600))] = np.inf
+    write_mat(tmp_path / "c.mat", c[None], wl)
+    cfg = Config()
+    cfg.data = DataSettings(file=str(tmp_path / "c.mat"), binning=binning)
+    cfg.model.mode, cfg.reference.pixel, cfg.solver.cores = "no_scattering", [1, 1], 1
+    d = load_data(cfg.data)
+    assert any("2 bands from 385 to 600 nm" in n for n in d.notes) and np.isfinite(d.cube).all()
+    n = 8 // binning
+    assert d.valid_pixels.sum() == n * n / 2 - 1
+    res = run(cfg, data=d)
+    expected = np.ones((n, n), bool)
+    expected[-1, -1] = False
+    np.testing.assert_array_equal(np.isfinite(res.maps["HbO2"][0]), expected)
+    assert any(f"1 of {n * n} pixels are left out" in note for note in res.notes)
+    cfg.reference.pixel = [7, 7]
+    with pytest.raises(ValueError, match="invalid reflectance"):
+        run(cfg, data=d)
+    cfg.reference.pixel, cfg.spectral.exclude = [1, 1], [[598, 602]]  # without that band the pixel can be fitted
+    assert np.isfinite(run(cfg, data=d).maps["HbO2"]).all()
+
+
+def _recording(folder, lamp, tissue, wl, references=True, dark=True):
+    folder.mkdir(parents=True)
+    white = np.broadcast_to(lamp, (1, tissue.shape[1], wl.size)).astype("f4")
+    write_envi(folder / "raw", (tissue * lamp).astype("f4"), wl, dtype="<f4")
+    if references:
+        write_envi(folder / "whiteReference", white, wl, dtype="<f4")
+        if dark:
+            write_envi(folder / "darkReference", white * 0, wl, dtype="<f4")
+
+
+@pytest.mark.parametrize("chosen,pattern", [("p1/raw.hdr", "b/*/raw.hdr"), ("p1", "b/*/raw.hdr"), ("p1/raw.hdr", "b/*"), ("p1", "b/*")])
+@pytest.mark.parametrize("dark", ["used", "none there", "taken out"])
+def test_batch_over_files_and_folders(tmp_path, chosen, pattern, dark):
+    """A recording can be chosen as its file or its folder. A dark reference that only the first recording lacks is
+    used for the others; one taken out of the settings stays out."""
+    wl = np.arange(505.0, 1000.0, 5.0)
+    tissue, lamp = np.random.default_rng(1).uniform(0.3, 0.6, (6, 7, wl.size)), np.full((1, 1, wl.size), 1000.0)
+    _recording(tmp_path / "p1", lamp, tissue, wl, dark=dark != "none there")
+    _recording(tmp_path / "b/p2", lamp * np.linspace(1, 1.3, 7)[None, :, None], tissue, wl)
+    cfg = Config()
+    cfg.data = DataSettings(file=str(tmp_path / chosen), is_reflectance=False, white_reference=str(tmp_path / "p1/whiteReference.hdr"),
+                            dark_reference=str(tmp_path / "p1/darkReference.hdr") if dark == "used" else None)
+    cfg.model.mode, cfg.reference.pixel, cfg.solver.cores, cfg.output.formats = "no_scattering", [0, 0], 1, ["npz"]
+    cfg.output.folder = str(tmp_path / "out")
+    cfg.save(tmp_path / "s.yaml")
+    assert main(["run", str(tmp_path / "s.yaml"), "--batch", str(tmp_path / pattern)]) == 0
+    used = Config.load(next((tmp_path / "out").glob("*/settings.yaml"))).data
+    assert "p2" in used.white_reference
+    assert used.dark_reference is None if dark == "taken out" else "p2" in used.dark_reference
+
+
+def test_batch_with_settings_saved_from_the_window(tmp_path, capsys):
+    """The window writes the references of the open recording into the settings; the others of a batch use their own."""
+    wl = np.arange(505.0, 1000.0, 5.0)
+    tissue = np.random.default_rng(1).uniform(0.3, 0.6, (6, 7, wl.size))
+    bright = np.linspace(500, 1500, wl.size)[None, None] * np.linspace(1, 1.3, 7)[None, :, None]
+    _recording(tmp_path / "p1", np.full((1, 1, wl.size), 1000.0), tissue, wl)
+    _recording(tmp_path / "p2", bright, tissue, wl)
+    _recording(tmp_path / "p3", np.full((1, 1, wl.size), 1000.0), tissue, wl, references=False)
+    cfg = Config()
+    cfg.data = DataSettings(file=str(tmp_path / "p1/raw.hdr"), is_reflectance=False,
+                            white_reference=str(tmp_path / "p1/whiteReference.hdr"), dark_reference=str(tmp_path / "p1/darkReference.hdr"))
+    cfg.model.mode, cfg.reference.pixel, cfg.solver.cores, cfg.output.formats = "no_scattering", [0, 0], 1, ["npz"]
+    cfg.output.folder = str(tmp_path / "out")
+    cfg.save(tmp_path / "s.yaml")
+    assert main(["run", str(tmp_path / "s.yaml"), "--batch", str(tmp_path / "p*/raw.hdr")]) == 0
+    printed = capsys.readouterr().out
+    assert printed.count("references next to this recording are used") == 1 and printed.count("no white reference next to") == 1
+    maps = [np.load(tmp_path / f"out/p{i}_raw/results.npz")["HbO2"] for i in (1, 2, 3)]
+    np.testing.assert_allclose(maps[1], maps[0], atol=1e-6)
+    np.testing.assert_allclose(maps[2], maps[0], atol=1e-6)
+    used = [Config.load(tmp_path / f"out/p{i}_raw/settings.yaml").data for i in (1, 2, 3)]
+    assert ["p1" in used[0].white_reference, "p2" in used[1].white_reference, "p2" in used[1].dark_reference] == [True] * 3
+    # a reference kept elsewhere was chosen for all recordings
+    _recording(tmp_path / "lamp", np.full((1, 1, wl.size), 2000.0), tissue, wl)
+    cfg.data.white_reference = str(tmp_path / "lamp/whiteReference")
+    cfg.data.dark_reference = None
+    cfg.save(tmp_path / "s.yaml")
+    assert main(["run", str(tmp_path / "s.yaml"), "--batch", str(tmp_path / "p[12]/raw.hdr"), "-o", str(tmp_path / "all")]) == 0
+    assert "references next to" not in capsys.readouterr().out
+    used = Config.load(tmp_path / "all/p2_raw/settings.yaml").data
+    assert "lamp" in used.white_reference and used.dark_reference is None
+    assert "not the one next to the data" in (tmp_path / "all/p2_raw/fit_info.json").read_text("utf-8")
+
+
+def test_saturation_stays_between_0_and_100(tmp_path):
+    """A linear model can give negative concentrations; there is no saturation then, and the notes say so."""
+    sim = make_cube(shape=(12, 12), mode="no_scattering", realistic=True, seed=2)
+    inside = (sim["wavelengths"] >= 500) & (sim["wavelengths"] <= 800)
+    M = absorption_matrix([ChromophoreLibrary().get("HHb")], sim["wavelengths"][inside])
+    c = sim["cube"][0].copy()
+    c[3, 3] = c[0, 0]
+    c[3, 3, inside] *= np.exp(0.2 * 0.1 * M[:, 0])  # much less HHb than the baseline holds
+    write_mat(tmp_path / "c.mat", c[None], sim["wavelengths"])
+    cfg = Config()
+    cfg.data = DataSettings(file=str(tmp_path / "c.mat"), binning=1)
+    cfg.model.mode, cfg.reference.pixel, cfg.solver.cores = "no_scattering", [0, 0], 1
+    cfg.chromophores.calculated_baseline = False
+    res = run(cfg)
+    st, hhb = res.maps["StO2"][0], res.maps["HHb"][0]
+    assert np.isnan(st[3, 3]) and np.isfinite(hhb[3, 3]) and hhb[3, 3] < -res.baselines["HHb"]
+    assert np.nanmin(st) >= 0 and np.nanmax(st) <= 100 and np.isfinite(st[0, 0])
+    assert any("StO₂ is left empty in" in n for n in res.notes)
+
+
+def test_a_highlight_has_no_saturation_warning_in_the_dp1_model(tmp_path):
+    """A pixel without haemoglobin has no saturation, but nothing is negative and the model is not to blame."""
+    wl = np.arange(530.0, 751.0, 5.0)
+    c = np.full((4, 4, wl.size), 0.3, "f4")
+    c[2, 2] = 10.0
+    write_mat(tmp_path / "c.mat", c[None], wl)
+    cfg = Config()
+    cfg.data = DataSettings(file=str(tmp_path / "c.mat"), binning=1)
+    cfg.reference.pixel, cfg.model.reference_offset, cfg.solver.cores = [0, 0], False, 1
+    cfg.chromophores.names, cfg.chromophores.calculated_baseline = ["HbO2", "HHb"], False
+    res = run(cfg)
+    assert np.isnan(res.maps["StO2"][0, 2, 2]) and np.isfinite(res.maps["StO2"][0, 0, 0])
+    assert not any("left empty" in n for n in res.notes)
+
+
+def test_names_with_quotes_and_overwriting(tmp_path):
+    import csv
+
+    sim = make_cube(shape=(8, 8), mode="no_scattering", realistic=True)
+    write_mat(tmp_path / "c.mat", sim["cube"], sim["wavelengths"])
+    wl = np.arange(400.0, 1001.0)
+    dye = write_chromophore_file(Chromophore('dye, "blue"', wl, 1e4 * np.exp(-((wl - 650) / 40) ** 2), "eps10_per_M_cm"),
+                                 tmp_path / "dye.csv")
+    cfg = Config()
+    cfg.data = DataSettings(file=str(tmp_path / "c.mat"), binning=1)
+    cfg.model.mode, cfg.reference.pixel, cfg.solver.cores, cfg.chromophores.extra_files = "no_scattering", [0, 0], 1, [str(dye)]
+    out = tmp_path / "out"
+    run(cfg).save(out)
+    with (out / "summary.csv").open(encoding="utf-8", newline="") as fh:
+        rows = list(csv.reader(fh))
+    assert {len(r) for r in rows} == {9} and 'dye, "blue"' in [r[0] for r in rows]
+    (out / "chromophores/mine.csv").write_text("not from the program")
+    cfg.chromophores.extra_files = []
+    run(cfg).save(out)
+    assert [p.name for p in (out / "chromophores").iterdir()] == ["mine.csv"]
+
+
+@pytest.mark.parametrize("kind", ["pixel", "frame", "none"])
+def test_the_inspector_reads_one_pixel(tmp_path, monkeypatch, kind):
+    """One click must not compute the attenuation of the whole image, and must give the same curve."""
+    from spectrafit import pipeline
+    from spectrafit.preprocess import attenuation
+
+    sim = make_cube(shape=(9, 10), mode="no_scattering", realistic=True, n_frames=3)
+    write_mat(tmp_path / "c.mat", sim["cube"], sim["wavelengths"])
+    cfg = Config()
+    cfg.data = DataSettings(file=str(tmp_path / "c.mat"), binning=1)
+    cfg.reference.type, cfg.reference.pixel, cfg.solver.cores = kind, [0, 0], 1
+    cfg.chromophores.calculated_baseline = False
+    d = load_data(cfg.data)
+    res = run(cfg, data=d)
+    sizes = []
+    monkeypatch.setattr(pipeline, "attenuation", lambda *a: (lambda y: (sizes.append(y.size), y)[1])(attenuation(*a)))
+    fit = res.pixel_fit(d, 2, 4, 5)
+    assert sizes == [res.wavelengths.size]
+    np.testing.assert_array_equal(fit["measured"], attenuation(d, res.reference, res.band_idx)[2, 4, 5].astype(float))

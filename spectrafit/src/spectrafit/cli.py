@@ -58,6 +58,40 @@ def _run_one(cfg, out: Path, overwrite: bool) -> None:
     print(f"Results written to {folder} ({len(paths)} files)")
 
 
+def _references_of_a_recording(data, files) -> tuple:
+    """Whether the white and the dark reference in the settings belong to one recording, rather than to all of a batch.
+
+    The window writes the references it finds next to a recording into the settings file. They belong to that recording
+    (another lamp, another day); references kept anywhere else were chosen for all recordings. A dark reference that is
+    missing in the settings because that recording has none says nothing about the others; one that was taken out of
+    the settings on purpose stays out."""
+    from .io import find_envi_references, is_reference_of, recording_file
+
+    owners = [f for f in [data.file, *files] if is_reference_of(data.white_reference, f)]
+    if data.dark_reference:
+        return bool(owners), any(is_reference_of(data.dark_reference, f) for f in [data.file, *files])
+    return bool(owners), bool(owners) and find_envi_references(recording_file(owners[0]))[1] is None
+
+
+def _use_own_references(data, recording: str, white_belongs: bool, dark_belongs: bool) -> None:
+    """Give a recording of a batch the white and dark references stored next to it, see _references_of_a_recording."""
+    from .io import find_envi_references, is_envi, is_reference_of, recording_file
+
+    file = recording_file(recording)
+    if data.is_reflectance or not white_belongs or not is_envi(file) or is_reference_of(data.white_reference, file):
+        return
+    white, dark = find_envi_references(file)
+    if white is None:
+        print(f"  - Warning: no white reference next to this recording; the one in the settings file is used "
+              f"({data.white_reference}).")
+        return
+    data.white_reference = white
+    if dark_belongs:
+        data.dark_reference = dark
+    without = "" if data.dark_reference else (" No dark reference is used" + (", as in the settings file." if dark else "."))
+    print(f"  - The white/dark references next to this recording are used, not those in the settings file.{without}")
+
+
 def cmd_run(args) -> int:
     from .config import Config
     from .io import resolve_files
@@ -75,11 +109,13 @@ def cmd_run(args) -> int:
         _error(e, args.debug)
         return 1
     failed = []
+    belongs = _references_of_a_recording(cfg.data, files)
     for i, (f, name) in enumerate(zip(files, _batch_names(files))):
         print(f"[{i + 1}/{len(files)}] {f}")
         one = copy.deepcopy(cfg)
-        one.data.file = f
         try:
+            _use_own_references(one.data, f, *belongs)
+            one.data.file = f
             _run_one(one, out / name, args.overwrite)
         except Exception as e:  # the other files are still processed
             print()

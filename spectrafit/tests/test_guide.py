@@ -37,8 +37,9 @@ def test_guide_is_found_from_the_source_folder():
     assert path is not None and path.name == "README.html"
 
 
-def test_guide_button_opens_the_guide(qtbot, monkeypatch):
+def test_guide_button_opens_the_guide(monkeypatch):
     napari = pytest.importorskip("napari")
+    napari.qt.get_qapp()
     from qtpy.QtGui import QDesktopServices
 
     from spectrafit.napari_plugin.widget import SpectraFitWidget

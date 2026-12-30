@@ -9,6 +9,7 @@ before cropping and binning, so a config stays valid when binning changes.
 from __future__ import annotations
 
 import dataclasses
+import math
 from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -96,7 +97,7 @@ class DataSettings:
     binning: int = 1
     """Average n×n pixels. 4 turns a 2048×2048 image into 512×512."""
     frames: Optional[List[int]] = None
-    """[start, stop] or [start, stop, step] for time series. Empty = all frames."""
+    """[start, stop] or [start, stop, step] for time series (stop is not included), or [k] for one frame. Empty = all."""
 
 
 @dataclass
@@ -338,7 +339,18 @@ class Config:
             _check(len(self.data.crop) == 4, "data.crop must be [row_start, row_stop, col_start, col_stop]")
         if self.pathlength.mode == "table_file" and self.model.mode != DELTA_P1_MODEL:
             _check(bool(self.pathlength.file), "pathlength.file is required for mode 'table_file'")
-        _check(self.model.offset_max > 0, "model.offset_max must be positive")
+        fr = self.data.frames
+        _check(not fr or (len(fr) <= 3 and (len(fr) != 1 or fr[0] is not None) and (len(fr) < 3 or fr[2] != 0)),
+               "data.frames must be [start, stop], [start, stop, step] with a step other than 0, or [k] for one frame")
+        for name, value in (("model.offset_max", self.model.offset_max), ("model.lambda0", self.model.lambda0),
+                            ("model.a_max", self.model.a_max), ("model.b_max", self.model.b_max),
+                            ("solver.b_step", self.solver.b_step), ("data.min_reflectance", self.data.min_reflectance)):
+            _check(value is None or 0 < value < math.inf, f"{name} must be a positive number")
+        _check(self.solver.chunk_size >= 1, "solver.chunk_size must be 1 or larger")
+        if self.model.mode == DELTA_P1_MODEL or self.pathlength.mode in SLOPE_PATHLENGTH_MODES:
+            _check(0 < self.pathlength.tissue.a < math.inf, "pathlength.tissue.a (μs′ at 500 nm) must be positive")
+        if self.model.mode == DELTA_P1_MODEL or self.pathlength.mode == "delta_p1":
+            _check(1.0 <= self.pathlength.tissue.n <= 2.0, "pathlength.tissue.n (refractive index) must be between 1 and 2")
         if self.model.mode == LINEAR_SLOPE_MODEL:
             _check(self.pathlength.mode in SLOPE_PATHLENGTH_MODES,
                    "The linear scattering-slope model needs a pathlength computed from the baseline tissue: choose the "
@@ -355,9 +367,6 @@ class Config:
                "reference: their pathlength is the differential pathlength ∂A/∂μa, which does not describe the "
                "absolute attenuation. Choose a reference, or the δ-P1 reflectance model.")
         if self.model.mode == DELTA_P1_MODEL:
-            t = self.pathlength.tissue
-            _check(1.0 <= t.n <= 2.0, "pathlength.tissue.n (refractive index) must be between 1 and 2")
-            _check(t.a > 0, "pathlength.tissue.a (μs′ at 500 nm) must be positive")
             _check(isinstance(self.model.held_chromophores, list),
                    "model.held_chromophores must be a list of chromophore names")
             _check(self.model.fix_scattering_amplitude or bool(self.model.held_chromophores),
@@ -377,21 +386,30 @@ _SECTIONS = {"DataSettings": "data", "ReferenceSettings": "reference", "Chromoph
              "MaskSettings": "mask", "OutputSettings": "output"}
 
 
+def _is_list(value, depth: int) -> bool:
+    """A list of numbers (depth 1), a list of such lists (depth 2), …; depth 0: anything."""
+    return depth == 0 or (isinstance(value, (list, tuple)) and all(_is_list(v, depth - 1) for v in value))
+
+
 def _numbers(value, kind: str, where: str):
     """Numbers written as text (YAML reads 1e-1 as text) → numbers, also inside lists and dictionaries."""
     if isinstance(value, (list, tuple)):
         return [_numbers(v, kind, where) for v in value]
     if isinstance(value, dict):
         return {k: _numbers(v, kind, where) for k, v in value.items()}
-    if value is None or isinstance(value, bool):
+    if value is None:
         return value
     try:
+        if isinstance(value, bool):  # YAML also reads yes, no, on and off as true or false
+            raise ValueError
         x = float(value)
     except (TypeError, ValueError):
         raise ValueError(f"{where} must be a number, not '{value}'.") from None
+    if math.isnan(x):
+        raise ValueError(f"{where} must be a number, not '{value}'.")
     if kind == "float":
         return x
-    if x != int(x):
+    if math.isinf(x) or x != int(x):
         raise ValueError(f"{where} must be a whole number, not '{value}'.")
     return int(x)
 
@@ -417,6 +435,10 @@ def _from_dict(cls, d: dict):
         if is_dataclass(default):
             value = _from_dict(type(default), value)
         elif "float" in kind or "int" in kind:
+            depth = kind.count("List[")  # e.g. 2 for spectral.exclude
+            if value is not None and not _is_list(value, depth):
+                raise ValueError(f"{where} must be a list{' of lists' * (depth - 1)}, such as "
+                                 f"{'[' * depth}…{']' * depth}, not '{value}'.")
             value = _numbers(value, "float" if "float" in kind else "int", where)
         elif kind == "List[str]" and isinstance(value, str):
             value = [value]

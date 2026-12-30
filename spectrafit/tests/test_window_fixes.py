@@ -304,3 +304,203 @@ def test_left_out_ranges():
     for bad in ("600 to 610", "600,5-610", "abc"):
         with pytest.raises(ValueError, match="not a wavelength range"):
             _parse_intervals(bad)
+
+
+# ------------------------------------------------------------------ 0.5.1
+def test_resolvable_changes_belong_to_their_chromophore(window):
+    """Slope model: the values stay next to their chromophore whichever ones are held."""
+    w = window
+    _set_combo_data(w.mode_combo, "linear_scattering_slope")
+
+    def shown(held):
+        w.dp1_held.setText(held)
+        w._update_chromophore_plot()
+        return {n: w.chrom_table.item(_row(w, n), 4).text() for n in ("HbO2", "HHb", "oxCCO", "redCCO", "water", "fat")}
+
+    for offset in (True, False):
+        w.ref_offset.setChecked(offset)
+        free = shown("")
+        for held in ("HbO2", "HbO2, HHb", "water, fat", "oxCCO"):
+            values = shown(held)
+            for name, text in values.items():
+                if name in held:
+                    assert text == "held"
+                else:  # fewer unknowns: a little smaller, never another chromophore's size
+                    assert 0.05 * float(free[name]) < float(text) <= 1.01 * float(free[name]), (held, name)
+
+
+def test_typed_variable_name(window, tmp_path):
+    from scipy.io import savemat
+
+    sim = make_cube(shape=(8, 9), mode="no_scattering", realistic=True)
+    c = sim["cube"][0]
+    savemat(tmp_path / "two.mat", {"Ref_hyper": c, "second": c * 0.5, "wavelengths": sim["wavelengths"]})
+    w = window
+    _load(w, tmp_path / "two.mat")
+    w.var_combo.setEditText("second")
+    assert w._gather_data().variable == "second"
+    w._load_data()
+    w.wait()
+    np.testing.assert_allclose(w.data.cube[0], c * 0.5, rtol=1e-6)
+    w.var_combo.setEditText("not there")
+    assert w._gather_data().variable == "not there"  # and not the one chosen before
+    w.var_combo.setEditText("")
+    assert w._gather_data().variable is None
+
+
+def test_a_map_without_values(window, tmp_path):
+    w = window
+    path, _ = _cube(tmp_path)
+    _load(w, path)
+    _set_combo_data(w.mode_combo, "no_scattering")
+    w.ref_row.setValue(1)
+    w._run_fit()
+    w.wait()
+    w.results.maps["StO2"][:] = np.nan
+    if w._map_layer("StO2") is not None:
+        w.viewer.layers.remove(w._map_layer("StO2"))
+    active = w._map_key(w.viewer.layers.selection.active)
+    w._focus_map("StO2")
+    assert "no values" in w.status.text() and w._map_layer("StO2") is None
+    assert w._map_key(w.viewer.layers.selection.active) == active
+
+
+def test_settings_without_a_reference_pixel_ask_for_one(window, tmp_path, monkeypatch):
+    w = window
+    path, _ = _cube(tmp_path)
+    cfg = Config()
+    cfg.data.file, cfg.data.binning, cfg.reference.pixel = str(path), 1, None
+    cfg.save(tmp_path / "s.yaml")
+    told = []
+    monkeypatch.setattr(w, "_info", told.append)
+    w.load_settings(str(tmp_path / "s.yaml"))
+    w._load_data()
+    w.wait()
+    w._run_fit()
+    assert w._worker is None and "Choose the reference pixel" in told[-1]
+
+
+@pytest.mark.parametrize("chosen", ["p1/raw.hdr", "p1"])
+def test_references_of_loaded_settings_leave_with_their_recording(window, tmp_path, chosen):
+    w = window
+    _helicoid(tmp_path / "p1")
+    for f in (tmp_path / "p1").glob("*.mat"):
+        f.unlink()  # leave only the ENVI recording
+    path, _ = _cube(tmp_path)
+    w.file_edit.setText(str(tmp_path / chosen))
+    w._path_edited()
+    w._gather_data()
+    w.gather_config().save(tmp_path / "s.yaml")
+    w.white_edit.clear()
+    w.load_settings(str(tmp_path / "s.yaml"))
+    assert "p1" in w.white_edit.text()
+    w.file_edit.setText(str(path))
+    w._path_edited()
+    assert w.white_edit.text() == "" and w._gather_data().is_reflectance
+
+
+def test_a_reference_typed_by_hand_is_kept(window, tmp_path):
+    """The window filled the field in, but the user changed it: the settings hold what the user wrote."""
+    w = window
+    _helicoid(tmp_path / "p1")
+    _helicoid(tmp_path / "p2")
+    w.file_edit.setText(str(tmp_path / "p1/raw.hdr"))
+    w._path_edited()
+    w.white_edit.setText(str(tmp_path / "p2/whiteReference.hdr"))
+    assert "p2" in w._gather_data().white_reference
+
+
+def test_pathlength_plot_names_what_the_reference_was(window, tmp_path):
+    w = window
+    path, _ = _cube(tmp_path)
+    _load(w, path)
+    labels = []
+    for kind in ("pixel", "none"):
+        _set_combo_data(w.ref_type, kind)
+        w.ref_row.setValue(1)
+        w._ref_confirmed = True
+        w._run_fit()
+        w.wait()
+        w._plot_pathlength()
+        labels.append([line.get_label() for line in w.inspector.plot.ax.get_lines()])
+    assert labels == [["reference pixel"], ["mean over the fitted pixels"]]
+
+
+def test_plot_reference_accepts_the_same_pixels_as_the_fit(window, tmp_path, monkeypatch):
+    w = window
+    sim = make_cube(shape=(8, 9), mode="no_scattering", realistic=True)
+    c, wl = sim["cube"][0].copy(), sim["wavelengths"]
+    c[1, 1, np.argmin(np.abs(wl - 600))] = np.nan
+    _load(w, write_mat(tmp_path / "c.mat", c[None], wl))
+    w.ref_row.setValue(1)
+    w.ref_col.setValue(1)
+    errors, shown = [], []
+    monkeypatch.setattr(w, "_error", lambda where, e: errors.append(str(e)))
+    monkeypatch.setattr(w.inspector, "show_reflectance", lambda *a: shown.append(a[2]))
+    w._plot_reference()
+    assert "invalid reflectance" in errors.pop() and not shown
+    w.exclude_edit.setText("598-602")
+    w._plot_reference()
+    assert shown == ["Reference spectrum"] and not errors
+
+
+def test_plot_reference_before_the_model_is_set(window, tmp_path, monkeypatch):
+    """Tab 2 comes before tabs 3 and 4: an image outside the fit range, or no chromophore, is no reason to refuse."""
+    w = window
+    wl = np.arange(760.0, 1001.0, 5.0)
+    errors, shown = [], []
+    monkeypatch.setattr(w, "_error", lambda where, e: errors.append(str(e)))
+    monkeypatch.setattr(w.inspector, "show_reflectance", lambda *a: shown.append(a[2]))
+    _load(w, write_mat(tmp_path / "c.mat", np.random.default_rng(0).uniform(0.2, 0.8, (1, 6, 7, wl.size)).astype("f4"), wl))
+    w.ref_row.setValue(1)
+    shown.clear()
+    w._plot_reference()
+    for r in range(w.chrom_table.rowCount()):
+        w.chrom_table.item(r, 0).setCheckState(Qt.CheckState.Unchecked)
+    w._plot_reference()
+    assert shown == ["Reference spectrum"] * 2 and not errors
+
+
+def test_a_task_that_ends_after_closing_is_ignored(qtbot, monkeypatch):
+    """The answer of a task that was still running reaches a window that no longer exists."""
+    import threading
+
+    viewer = napari.Viewer(show=False)
+    w = SpectraFitWidget(viewer)
+    go, answers = threading.Event(), []
+    monkeypatch.setattr(w, "_error", lambda *a: answers.append(a))
+
+    def task(fail):
+        go.wait(20)
+        if fail:
+            raise ValueError("too late")
+
+    for fail in (True, False):
+        go.clear()
+        w._run_in_thread(task, fail, answers.append, "Fitting")
+        w._closed = True
+        go.set()
+        qtbot.waitUntil(lambda: w._worker is None, timeout=20000)
+        qtbot.wait(50)
+        assert not answers and not w.load_button.isEnabled()
+    viewer.close()
+
+
+def test_closing_during_a_fit_asks_and_stops_it(qtbot, monkeypatch):
+    from qtpy.QtCore import QEvent, QObject
+
+    viewer = napari.Viewer(show=False)
+    w = SpectraFitWidget(viewer)
+    answers, asked = [QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes], []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: (asked.append(a[1]), answers.pop(0))[1])
+    window = QObject()
+    assert not w.eventFilter(window, QEvent(QEvent.Type.Close)) and not asked  # nothing runs: no question
+    w._worker = object()
+    w.stop_button.setEnabled(True)
+    try:
+        assert w.eventFilter(window, QEvent(QEvent.Type.Close)) and not w._stop
+        assert not w.eventFilter(window, QEvent(QEvent.Type.Close)) and w._stop
+    finally:
+        w._worker = None
+        viewer.close()
+    assert len(asked) == 2

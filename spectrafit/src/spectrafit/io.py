@@ -23,7 +23,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from .config import DataSettings
-from .textdata import read_text, two_columns
+from .textdata import number_lists, read_text, two_columns
 
 log = logging.getLogger(__name__)
 
@@ -127,7 +127,7 @@ def envi_header_path(path: str | Path) -> Optional[Path]:
         return p if p.is_file() else None
     if p.suffix.lower() == ".mat":
         return None
-    for cand in (p.with_name(p.name + ".hdr"), p.with_suffix(".hdr")):
+    for cand in (p.with_name(p.name + ".hdr"), p.with_suffix(".hdr"), p.with_name(p.name + ".HDR"), p.with_suffix(".HDR")):
         if cand.is_file():
             return cand
     return None
@@ -209,11 +209,13 @@ class EnviFile:
 
     @staticmethod
     def _data_path(hdr: Path) -> Path:
-        stem = hdr.with_suffix("")
-        for cand in [stem] + [stem.with_suffix(ext) for ext in (".raw", ".img", ".dat", ".bin", ".bil", ".bsq", ".bip")]:
-            if cand.is_file():
-                return cand
-        raise FileNotFoundError(f"Found {hdr.name} but not the data file next to it (expected '{stem.name}').")
+        stem = hdr.name[:-len(hdr.suffix)]  # the extension is added to it, not exchanged: names may hold dots (scan.01)
+        for ext in ("", ".raw", ".img", ".dat", ".bin", ".bil", ".bsq", ".bip"):
+            for cand in (hdr.with_name(stem + ext), hdr.with_name(stem + ext.upper())):
+                if cand.is_file():
+                    return cand
+        raise FileNotFoundError(f"Found {hdr.name} but not the data file next to it (expected '{stem}', or '{stem}' with "
+                                "the extension .raw, .img, .dat, .bin, .bil, .bsq or .bip).")
 
     def close(self) -> None:
         self._mm = None
@@ -244,11 +246,16 @@ class EnviFile:
         return np.asarray(self._mm[b, r, c]).transpose(1, 2, 0)
 
 
+def _with_suffix(folder: Path, suffix: str) -> List[Path]:
+    """The files of a folder with this extension, in small or capital letters (Linux tells them apart)."""
+    return sorted(f for f in folder.glob("*") if f.suffix.lower() == suffix and f.is_file())
+
+
 def find_envi_references(path: str | Path) -> Tuple[Optional[str], Optional[str]]:
     """White and dark reference files stored next to an ENVI cube (HELICOID: whiteReference, darkReference)."""
     folder = Path(path).parent
     found = {"white": None, "dark": None}
-    for hdr in sorted(folder.glob("*.hdr")):
+    for hdr in _with_suffix(folder, ".hdr"):
         name = hdr.stem.lower()
         for kind in found:
             if found[kind] is None and name.startswith(kind) and "ref" in name:
@@ -258,6 +265,24 @@ def find_envi_references(path: str | Path) -> Tuple[Optional[str], Optional[str]
                 except FileNotFoundError:
                     pass
     return found["white"], found["dark"]
+
+
+def recording_file(spec: str | Path) -> str:
+    """The (first) file that a data setting stands for: a folder with one ENVI recording is chosen like the recording."""
+    try:
+        return resolve_files(str(spec))[0]
+    except (OSError, ValueError):  # nothing there: loading it gives the message
+        return str(spec)
+
+
+def is_reference_of(spec: Optional[str], recording: str | Path) -> bool:
+    """Is `spec` the white or dark reference stored next to this ENVI recording (its file or its folder)?"""
+    if not spec or not recording:
+        return False
+    recording = recording_file(recording)
+    if not is_envi(spec) or not is_envi(recording):
+        return False
+    return envi_header_path(spec).resolve() in [Path(r).resolve() for r in find_envi_references(recording) if r]
 
 
 def open_data_file(path: str | Path):
@@ -283,6 +308,18 @@ class HyperspectralData:
     notes: List[str] = field(default_factory=list)
     settings: Optional[DataSettings] = None
     valid_pixels: Optional[np.ndarray] = None
+    """(T, H, W) bool: pixels with a valid reflectance in every band."""
+    invalid_bands: Optional[np.ndarray] = None
+    """(T, H, W, B/8) one bit per band (np.packbits): the bands without a valid reflectance. None when there are none."""
+
+    def valid_in(self, band_idx: Optional[np.ndarray] = None) -> Optional[np.ndarray]:
+        """(T, H, W) bool: pixels with a valid reflectance in all of these bands (default: in every band).
+        None when nothing is known about it, i.e. every pixel counts as valid."""
+        if band_idx is None or self.invalid_bands is None:
+            return self.valid_pixels
+        wanted = np.zeros(self.cube.shape[-1], bool)
+        wanted[band_idx] = True
+        return ~(self.invalid_bands & np.packbits(wanted)).any(axis=-1)
 
     @property
     def n_frames(self) -> int:
@@ -324,9 +361,9 @@ def resolve_files(spec: str) -> List[str]:
         raise ValueError("No data file selected.")
     p = Path(spec).expanduser()
     if p.is_dir():
-        files = [str(f) for f in p.glob("*.mat")]
+        files = [str(f) for f in _with_suffix(p, ".mat")]
         if not files:  # a folder holding one ENVI cube (HELICOID: raw + raw.hdr + white/dark references)
-            cubes = [h for h in p.glob("*.hdr") if not h.stem.lower().startswith(("white", "dark"))]
+            cubes = [h for h in _with_suffix(p, ".hdr") if not h.stem.lower().startswith(("white", "dark"))]
             if len(cubes) == 1:
                 files = [str(cubes[0])]
     elif p.exists():  # also a name with brackets, such as scan[1].mat
@@ -382,6 +419,18 @@ def _plausible_wavelengths(v: np.ndarray) -> bool:
     """200–3000 nm, steadily rising or steadily falling."""
     d = np.diff(v)
     return bool((np.all(d > 0) or np.all(d < 0)) and 200 <= np.min(v) and np.max(v) <= 3000)
+
+
+def _read_wavelengths(path: str, lengths: Sequence[int]) -> np.ndarray:
+    """A text file with one wavelength per band (nm)."""
+    readings = [np.array(v, float) for v in number_lists(read_text(path))]
+    fitting = [v for v in readings if v.size in lengths]
+    steady = [v for v in fitting if v.size > 1 and _plausible_wavelengths(v)]
+    if not fitting:
+        found = f" It has {readings[0].size}." if readings and readings[0].size else ""
+        raise ValueError(f"{Path(path).name}: expected {' or '.join(str(n) for n in dict.fromkeys(lengths))} wavelengths "
+                         f"(nm), one per line or separated by commas.{found}")
+    return (steady or fitting)[0]
 
 
 def _unused_wavelengths_note(variables: Dict[str, Tuple[int, ...]], lengths: Sequence[int]) -> str:
@@ -441,7 +490,7 @@ def _resolve_wavelengths(settings: DataSettings, mat: MatFile, variables, shape)
         return np.asarray(wl_spec, dtype=float), notes
     if isinstance(wl_spec, str) and wl_spec:
         if wl_spec.lower().endswith((".csv", ".txt")):
-            return np.loadtxt(wl_spec, delimiter=None if wl_spec.lower().endswith(".txt") else ",", ndmin=1).ravel(), notes
+            return _read_wavelengths(wl_spec, lengths), notes
         if wl_spec not in variables:
             raise ValueError(f"Wavelength variable '{wl_spec}' not found. Available: {', '.join(variables)}")
         return np.asarray(mat.read(wl_spec), dtype=float).ravel(), notes
@@ -476,8 +525,11 @@ def _reference_variable(other: MatFile, spec: str, n_bands: int, kind: str) -> s
 
 
 def _reference_array(spec: Optional[str], mat: MatFile, axes: str, n_bands: int, H: int, W: int,
-                     kind: str = "white") -> Optional[np.ndarray]:
-    """White/dark reference as an array broadcastable to (H, W, B) — shape (h, w, B) with h, w ∈ {1, H}/{1, W}."""
+                     kind: str = "white", notes: Optional[List[str]] = None) -> Optional[np.ndarray]:
+    """White/dark reference as an array broadcastable to (H, W, B) — shape (h, w, B) with h, w ∈ {1, H}/{1, W}.
+
+    A line stored as pixels × bands is laid along the image side it fits. When the image is square it could be either;
+    it is then taken as one value per column, as line-scanning cameras record it, and `notes` says so."""
     if not spec:
         return None
     if spec.lower().endswith(".mat") or is_envi(spec):
@@ -504,8 +556,12 @@ def _reference_array(spec: Optional[str], mat: MatFile, axes: str, n_bands: int,
 
     if arr.ndim == 1:
         return arr.reshape(1, 1, -1)
-    if arr.ndim == 2:  # (W, B) line or (1, B)
-        arr = arr.reshape(1, arr.shape[0], -1)
+    if arr.ndim == 2:  # a line of pixels (n, B), or one spectrum (1, B)
+        n = arr.shape[0]
+        if n == H == W and n > 1 and notes is not None:
+            notes.append(f"The {kind} reference is one line of {n} pixels and the image is square: it was read as one value "
+                         f"per column. If it holds one value per row, save it as {n}×1×{n_bands}.")
+        arr = arr[:, None, :] if n == H and n != W else arr[None]
     else:
         # MATLAB references are stored like the cube, so with columns first (W before H) swap them to (H, W);
         # ENVI files are always read as (H, W). If only the other order fits the image, use that one.
@@ -565,6 +621,9 @@ def load_data(settings: DataSettings, progress: Progress = None) -> Hyperspectra
             white_spec, dark_spec = white, dark_spec or dark
             notes.append(f"White/dark references found next to the data: {Path(white).name}"
                          + (f", {Path(dark).name}." if dark else " (no dark reference)."))
+    elif not settings.is_reflectance and is_envi(files[0]) and is_envi(white_spec) and not is_reference_of(white_spec, files[0]):
+        if find_envi_references(files[0])[0]:
+            notes.append(f"Note: the white reference in the settings is used ({white_spec}), not the one next to the data.")
     with open_data_file(files[0]) as mat:
         variables = mat.variables()
         var = settings.variable or find_cube_variable(variables)
@@ -586,8 +645,8 @@ def load_data(settings: DataSettings, progress: Progress = None) -> Hyperspectra
         nB = len(wavelengths)
         white = dark = None
         if not settings.is_reflectance:
-            white = _reference_array(white_spec, mat, axes, nB, H, W, "white")
-            dark = _reference_array(dark_spec, mat, axes, nB, H, W, "dark")
+            white = _reference_array(white_spec, mat, axes, nB, H, W, "white", notes)
+            dark = _reference_array(dark_spec, mat, axes, nB, H, W, "dark", notes)
             if white is None:
                 raise ValueError("Raw data needs a white reference (variable name or .mat file).")
 
@@ -598,8 +657,8 @@ def load_data(settings: DataSettings, progress: Progress = None) -> Hyperspectra
     total_frames = len(files) if len(files) > 1 else n_t_in_file
     frame_idx = list(range(total_frames))
     if settings.frames:
-        fr = list(settings.frames) + [1] * (3 - len(settings.frames))
-        frame_idx = list(range(total_frames))[slice(fr[0], fr[1], fr[2])]
+        fr = settings.frames
+        frame_idx = [i for i in range(total_frames) if i == fr[0]] if len(fr) == 1 else frame_idx[slice(*fr)]
         if not frame_idx:
             raise ValueError(f"No frames selected by frames={settings.frames} (the data has {total_frames}).")
 
@@ -624,6 +683,8 @@ def load_data(settings: DataSettings, progress: Progress = None) -> Hyperspectra
     Hb, Wb = (r1 - r0) // binning, (c1 - c0) // binning
     out = np.empty((len(frame_idx), Hb, Wb, nB), dtype=np.float32)
     valid_pixels = np.ones(out.shape[:3], dtype=bool)
+    bad_bands = np.zeros(nB, bool)
+    invalid_bands = None  # made when the first value that is not finite turns up
     n_invalid = n_nonpositive = 0
     rows_per_block = binning * max(1, 64 // binning)  # about 64 rows (≈70 MB for 2048 columns × 127 bands)
 
@@ -632,7 +693,7 @@ def load_data(settings: DataSettings, progress: Progress = None) -> Hyperspectra
     order = [axes.index(a) for a in "HWB"] + ([axes.index("T")] if "T" in axes else [])
 
     def read_frame(mat, ti, t):
-        nonlocal n_invalid, n_nonpositive, step
+        nonlocal invalid_bands, n_invalid, n_nonpositive, step
         if len(files) > 1 and tuple(mat.variables().get(var, ())) != tuple(shape):
             raise ValueError(f"{Path(files[t]).name}: expected '{var}' with shape {list(shape)} as in {Path(files[0]).name}, "
                              f"found {list(mat.variables().get(var, ())) or 'no such variable'}.")
@@ -654,9 +715,14 @@ def load_data(settings: DataSettings, progress: Progress = None) -> Hyperspectra
             block = block + offset
             finite = np.isfinite(block)
             n_invalid += int(finite.size - np.count_nonzero(finite))
-            good = finite.all(axis=-1)
             rows = slice((rb - r0) // binning, (re_ - r0) // binning)
-            valid_pixels[ti, rows] = good.reshape(good.shape[0] // binning, binning, Wb, binning).all(axis=(1, 3))
+            if not finite.all():  # remember in which bands, so that only those inside the fit range count
+                bad = ~finite.reshape(finite.shape[0] // binning, binning, Wb, binning, nB).all(axis=(1, 3))
+                valid_pixels[ti, rows] = ~bad.any(axis=-1)
+                bad_bands[:] |= bad.any(axis=(0, 1))
+                if invalid_bands is None:
+                    invalid_bands = np.zeros(out.shape[:3] + ((nB + 7) // 8,), np.uint8)
+                invalid_bands[ti, rows] = np.packbits(bad, axis=-1)
             # average first and replace afterwards: replacing single noisy values would brighten dark pixels
             block = _bin2d(block, binning)
             positive = np.isfinite(block) & (block > 0)
@@ -678,8 +744,11 @@ def load_data(settings: DataSettings, progress: Progress = None) -> Hyperspectra
     if binning > 1:
         notes.append(f"Binned {binning}×{binning}: working image is {Hb}×{Wb} pixels.")
     if n_invalid:
-        notes.append(f"Warning: {n_invalid} non-finite reflectance values were replaced for display; "
-                     f"{int((~valid_pixels).sum())} affected working pixels are excluded from fitting and references.")
+        where = np.asarray(wavelengths, float)[bad_bands]
+        bands = f"{where.min():g} nm" if where.size == 1 else f"{where.size} bands from {where.min():g} to {where.max():g} nm"
+        notes.append(f"Warning: {n_invalid} non-finite reflectance values were replaced for display "
+                     f"({bands}, in {int((~valid_pixels).sum())} working pixels). Such a pixel is excluded from fitting "
+                     "and references when the band lies in the fit range.")
     if n_nonpositive:
         notes.append(f"{n_nonpositive} non-positive reflectance values replaced with {min_refl:g}.")
     if settings.is_reflectance:
@@ -691,6 +760,7 @@ def load_data(settings: DataSettings, progress: Progress = None) -> Hyperspectra
         cube=out, wavelengths=np.asarray(wavelengths, float), original_shape=(H, W),
         crop=(r0, r1, c0, c1), binning=binning, files=files, variable=var, axes=axes,
         frame_indices=frame_idx, notes=notes, settings=copy.deepcopy(settings), valid_pixels=valid_pixels,
+        invalid_bands=invalid_bands,
     )
 
 
@@ -716,8 +786,9 @@ def read_reference_spectrum(path: str | Path, wavelengths: np.ndarray) -> Tuple[
     """Read a reflectance reference from text, NumPy or MATLAB.
 
     Binary files may contain wavelength/value pairs or a spectrum vector. Bare
-    HyperProbe vectors use 385–1015 nm (127 bands) or 510–900 nm (79 bands);
-    other vectors must match the loaded cube's wavelength grid.
+    vectors with one value per band of the loaded cube are on its wavelengths;
+    others must be HyperProbe spectra of 385–1015 nm (127 bands) or 510–900 nm
+    (79 bands).
     """
     path = Path(path)
     suffix = path.suffix.lower()
@@ -755,12 +826,12 @@ def read_reference_spectrum(path: str | Path, wavelengths: np.ndarray) -> Tuple[
     elif values.ndim != 1:
         raise ValueError(f"{path.name}: expected a spectrum vector or a two-column wavelength/value array.")
     if wl is None:
-        if values.size == HYPERPROBE_DEFAULT_WAVELENGTHS.size:
+        if values.size == len(wavelengths):
+            wl = np.asarray(wavelengths, dtype=float)
+        elif values.size == HYPERPROBE_DEFAULT_WAVELENGTHS.size:
             wl = HYPERPROBE_DEFAULT_WAVELENGTHS.copy()
         elif values.size == 79:
             wl = np.arange(510.0, 900.0 + 0.1, 5.0)
-        elif values.size == len(wavelengths):
-            wl = np.asarray(wavelengths, dtype=float)
         else:
             raise ValueError(f"{path.name}: reference has {values.size} values, but the cube has "
                              f"{len(wavelengths)} bands. Include wavelengths in the reference file, "

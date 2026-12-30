@@ -69,7 +69,7 @@ The panel on the right has five tabs, used in order (the **User guide** button a
 | Cube variable | Detected automatically (`Ref_hyper` is preferred, as written by the HyperProbe system). |
 | Axis order | Detected automatically. H = rows, W = columns, B = bands, T = time, in MATLAB order. |
 | Wavelengths | Read from a variable in the file when present. Otherwise 385–1015 nm / 5 nm is assumed for 127 bands, or enter the first wavelength and step. |
-| Values are | *Reflectance* if already calibrated; *Raw counts* to calibrate with white and dark references: R = (raw − dark)/(white − dark). References can be variables in the same file, other `.mat` files or ENVI files, with the same size as the image; a single line or a single spectrum is fine. For ENVI data with `whiteReference`/`darkReference` files next to it (HELICOID), *Raw counts* and both references are filled in automatically. |
+| Values are | *Reflectance* if already calibrated; *Raw counts* to calibrate with white and dark references: R = (raw − dark)/(white − dark). References can be variables in the same file, other `.mat` files or ENVI files, with the same size as the image; a single line or a single spectrum is fine. A line may run along the rows or the columns; for a square image, where it could be either, it is read as one value per column (save it as rows×1×bands if it holds one value per row). For ENVI data with `whiteReference`/`darkReference` files next to it (HELICOID), *Raw counts* and both references are filled in automatically. |
 | Time frames | Only for a time series: which frames to load, e.g. `0-49`, or `0-49:2` for every second one. Frames are counted from 0 as in the recording, everywhere in the program and in the results. |
 | Binning | Averages n×n pixels while reading. 4 turns a 2048×2048 image into 512×512: 16× faster and less noisy. |
 | Crop | Click *Draw…*, drag a rectangle on the image, then *Crop to drawn rectangle*. *Undo crop* goes back to the whole image. |
@@ -84,7 +84,7 @@ The differential Beer–Lambert law fits *changes* relative to a reference spect
 
 * **Single pixel:** click *Pick on image*, then click the pixel.
 * **Mean of a region:** draw a polygon; its mean spectrum is the reference.
-* **Spectrum from a file:** two columns, wavelength (nm) and reflectance, with decimal points or decimal commas (see *Adding a new chromophore*).
+* **Spectrum from a file:** two columns, wavelength (nm) and reflectance, with decimal points or decimal commas (see *Adding a new chromophore*). A `.npy` or `.mat` file also works: a wavelength/value table, or one value per band of your image.
 * **Earlier frame (time series):** every pixel is compared with itself in the chosen frame(s), e.g. a baseline before a stimulus.
 * **No reference:** the absolute attenuation −ln R is fitted instead, with concentrations constrained to be ≥ 0 and a constant offset. Only available with the δ-P1 reflectance model, which is then selected in tab 3 with the other models greyed out: the Beer–Lambert models describe changes relative to a reference. Your earlier model comes back when you choose a reference again.
 
@@ -138,7 +138,7 @@ All options work with any chromophore set, including new chromophores. For the m
 
 ### Tab 4 · Chromophores
 
-Tick the absorbers to fit. The checks on this tab use the fit range and model chosen in tab 3, so set those first. Built in (from the [White Monte Carlo framework](https://github.com/CCaredda/White-Monte-Carlo/tree/main/spectra) and the [UCL BORL spectra](https://github.com/multimodalspectroscopy/UCL-NIR-Spectra), 400–1000 nm; oxCCO and redCCO 500–1000 nm): HbO2, HHb, oxCCO, redCCO, water, fat, and oxidised/reduced cytochromes b and c. With oxCCO or redCCO selected, the fit range starts at 500 nm at the earliest (no measured absolute CCO spectrum below 500 nm is included).
+Tick the absorbers to fit. The checks on this tab use the fit range and model chosen in tab 3, so set those first. Built in (from the [White Monte Carlo framework](https://github.com/CCaredda/White-Monte-Carlo/tree/main/spectra) and the [UCL BORL spectra](https://github.com/multimodalspectroscopy/UCL-NIR-Spectra), 400–1000 nm; oxCCO, redCCO and cytochrome c (oxCytc, redCytc) from 500 nm; cytochrome b (oxCytb, redCytb) from 402 nm): HbO2, HHb, oxCCO, redCCO, water, fat, and oxidised/reduced cytochromes b and c. The fit range starts where all selected spectra have values, so with oxCCO, redCCO or cytochrome c at 500 nm at the earliest (no measured absolute CCO spectrum below 500 nm is included).
 
 * **Baseline:** the concentration in the reference tissue. The δ-P1 reflectance model uses it as the composition of the reference and the starting point of every pixel, the δ-P1 and Jacques pathlength models to compute the pathlength, and StO₂ is the baseline plus the fitted changes.
     * **HbO2 and HHb are calculated from the reference you chose** (pixel, region, file or frames): its spectrum is fitted on its own with the δ-P1 reflectance model, with the scattering amplitude of *Tissue optics*, the other chromophores at their baselines, and a free brightness. The values appear in the table and in the run notes. If this is not possible, for example because the reference is not tissue or the range hardly determines haemoglobin, the run notes say so and typical gray-matter values are used (76 µM in total at an oxygen saturation of 70 %).
@@ -196,7 +196,7 @@ Each results folder contains:
 | `fit_info.json` | wavelengths used, reference, baselines, a₀/b₀, frames, warnings, run time |
 | `pathlength_used.csv` | the pathlength curve (for the δ-P1 reflectance model: the mean over the fitted pixels) |
 
-Maps: one per chromophore (Δc, or c without reference); scattering (`a`, `b`, `delta_a`, `delta_b`; in the δ-P1 reflectance model a is μs′ at λ₀ in cm⁻¹; in the two models with an empirical scattering term they are not tissue scattering); `offset` (brightness) if fitted; derived `HbT`, `diffCCO` and `StO2`; `residual_rms` (fit quality); `se_*` (standard error of every fitted quantity, in the saved results only); and `flag` (0 ok, 1 a parameter at its limit, 2 not converged). Held parameters of the δ-P1 reflectance model have no standard error (NaN). In differential mode StO₂ is computed from the baseline plus the fitted changes, and its label says where the baseline comes from; with a constant pathlength the label also gives the pathlength the changes assume (1 cm = unitary). Pixels that were not fitted are NaN.
+Maps: one per chromophore (Δc, or c without reference); scattering (`a`, `b`, `delta_a`, `delta_b`; in the δ-P1 reflectance model a is μs′ at λ₀ in cm⁻¹; in the two models with an empirical scattering term they are not tissue scattering); `offset` (brightness) if fitted; derived `HbT`, `diffCCO` and `StO2`; `residual_rms` (fit quality); `se_*` (standard error of every fitted quantity, in the saved results only); and `flag` (0 ok, 1 a parameter at its limit, 2 not converged). Held parameters of the δ-P1 reflectance model have no standard error (NaN). In differential mode StO₂ is computed from the baseline plus the fitted changes, and its label says where the baseline comes from; with a constant pathlength the label also gives the pathlength the changes assume (1 cm = unitary). Where baseline plus change is negative for HbO2 or HHb, which only the Beer–Lambert models can produce, StO₂ is NaN and the run notes give the number of pixels. Pixels that were not fitted are NaN.
 
 ---
 
@@ -211,7 +211,7 @@ spectrafit new-config               # write a commented settings file to edit
 spectrafit chromophores             # list available chromophores
 ```
 
-With `--batch` every file gets its own folder and, for ENVI data, its own white and dark references; a file that cannot be processed is reported at the end and does not stop the others. If the output folder already holds a result, a new time-stamped folder is made next to it; `--overwrite` replaces the old result instead. `--debug` shows the technical details of an error.
+With `--batch` every file gets its own folder and, for ENVI data, the white and dark references stored next to it, also when the settings file names those of another recording of the batch (the window writes them there). A reference kept in any other folder is used for all files; a file that cannot be processed is reported at the end and does not stop the others. If the output folder already holds a result, a new time-stamped folder is made next to it; `--overwrite` replaces the old result instead. `--debug` shows the technical details of an error.
 
 Paths in a settings file are relative to the file. Pixel coordinates are [row, column] in the original image (before crop and binning), so a settings file stays valid when binning changes.
 
