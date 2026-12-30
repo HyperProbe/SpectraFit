@@ -229,7 +229,7 @@ Paths in a settings file are relative to the file. Pixel coordinates are [row, c
 
 ---
 
-<details><summary>## 6. For developers: relation to the research code</summary>
+<details><summary><strong>6. For developers: relation to the research code</strong></summary>
 
 The application implements its forward model in `spectrafit.model.Problem.predict()`. The original `src/scattering_model/scatter.py` / `compute_delta_A()` is only an optional validation reference: when that research file is present, a test compares the two implementations (`tests/test_core.py::test_matches_research_code_model`). The application does not import or require it. The δ-P1 and Jacques formulas were converted from the sympy pickles into plain NumPy (`_pathlength_formulas.py`) and checked to give identical values, so sympy and pickle files are no longer needed. The δ-P1 reflectance itself is in `spectrafit.dp1`: Carp et al.'s α + β written over one denominator, which removes the removable singularity of the original form (where μeff equals μt*). The tissue-baseline δ-P1 pathlength now uses it too; a test checks it against the research code's formula (`test_dp1_reflectance_matches_paper_and_research_pathlength`). Differences:
 
