@@ -1,5 +1,5 @@
 """SpectraFit: spectral unmixing of hyperspectral images with the (differential) modified Beer–Lambert law."""
 
-__version__ = "0.4.2"
+__version__ = "0.5.0"
 
 from .config import Config  # noqa: E402,F401
