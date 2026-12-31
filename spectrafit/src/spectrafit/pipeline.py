@@ -84,7 +84,7 @@ class Results:
         T, H, W = next(iter(self.maps.values())).shape
         if not (0 <= frame < T and 0 <= row < H and 0 <= col < W):
             return None
-        y = attenuation(data, self.reference, self.band_idx, slice(frame, frame + 1))[0, row, col].astype(float)
+        y = attenuation(data, self.reference, self.band_idx, slice(frame, frame + 1), (row, col))[0, 0, 0].astype(float)
         names = self.problem.linear_names()
         beta = np.array([self.maps[n][frame, row, col] for n in names])
         if not np.all(np.isfinite(beta)):
@@ -140,6 +140,7 @@ class Results:
             "baselines": self.baselines,
             "haemoglobin_baseline": "calculated from the reference" if self.baseline_calculated else "typical or given values",
             "frames": self._frame_numbers(),
+            "own_spectra": [p.relative_to(folder).as_posix() for p in written if p.parent != folder],
             "maps": {safe[k]: self.labels.get(k, k) for k in self.maps},
             "run_time_s": round(self.timing_s, 2),
         }
@@ -197,17 +198,21 @@ class Results:
         return [cfg.save(folder / "settings.yaml"), *written]
 
     def _summary_csv(self, path: Path) -> Path:
+        def text(s):  # a name may hold commas or quotes
+            return '"' + str(s).replace('"', '""') + '"'
+
         lines = ["map,label,frame,mean,std,median,p05,p95,n_pixels"]
         numbers = self._frame_numbers()
         for k, v in self.maps.items():
             if v.dtype == bool:
                 continue
+            name = text(k) if any(ch in k for ch in ',"\n') else k
             for t in range(v.shape[0]):
                 x = v[t][np.isfinite(v[t])]
                 if x.size == 0:
                     continue
                 q = np.percentile(x, [5, 50, 95])
-                lines.append(f"{k},\"{self.labels.get(k, k)}\",{numbers[t]},{x.mean():.6g},{x.std():.6g},"
+                lines.append(f"{name},{text(self.labels.get(k, k))},{numbers[t]},{x.mean():.6g},{x.std():.6g},"
                              f"{q[1]:.6g},{q[0]:.6g},{q[2]:.6g},{x.size}")
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return path
@@ -253,10 +258,13 @@ def _remove_earlier_result(folder: Path) -> None:
     """Delete the files of an earlier result in this folder. Only files that result lists as its own are touched."""
     try:
         info = json.loads((folder / "fit_info.json").read_text(encoding="utf-8"))
-        maps = list(info["maps"]) if "spectrafit_version" in info else []
+        if "spectrafit_version" not in info:
+            return
+        maps, spectra = list(info["maps"]), [Path(s).name for s in info.get("own_spectra", [])]
     except (OSError, ValueError, KeyError, TypeError):
         return
-    for p in [folder / "results.npz", folder / "results.mat", *(folder / "tiff" / f"{m}.tif" for m in maps)]:
+    for p in [folder / "results.npz", folder / "results.mat", *(folder / "tiff" / f"{m}.tif" for m in maps),
+              *(folder / "chromophores" / s for s in spectra)]:
         try:
             p.unlink()
         except OSError:
@@ -343,13 +351,19 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
     baselines = _given_baselines(cfg, names, chroms)
 
     # ---- reference, attenuation, mask
-    reference = build_reference(data, cfg.reference)
+    reference = build_reference(data, cfg.reference, band_idx)
     absolute = reference.type == "none"
     y_img = attenuation(data, reference, band_idx)  # (T,H,W,Wf)
     mask = build_mask(data, cfg.mask, band_idx)
-    if reference.type == "frame" and data.valid_pixels is not None:
-        f0, f1 = reference.frames
-        mask &= data.valid_pixels[f0:f1].all(axis=0)[None]
+    good = data.valid_in(band_idx)
+    if good is not None:
+        if reference.type == "frame":
+            f0, f1 = reference.frames
+            mask &= good[f0:f1].all(axis=0)[None]
+        n_bad = int((~good).sum())
+        if n_bad:
+            notes.append(f"Warning: {n_bad} of {good.size} pixels are left out because their reflectance is not a finite "
+                         f"number in at least one band of the fit range ({wl.min():g}–{wl.max():g} nm).")
     if not mask.any():
         raise ValueError("No valid pixels remain inside the fit region and reflectance limits.")
     calculated = False
@@ -471,6 +485,13 @@ def _run(cfg: Config, data: HyperspectralData, report, pool) -> Results:
 
     # ---- maps
     maps, labels = _make_maps(problem, res, names, chroms, baselines, (T, H, W), mask, cfg, calculated)
+    if "StO2" in maps and not problem.is_dp1:  # that model keeps both ≥ 0; StO₂ is only empty there without haemoglobin
+        n_out = int((np.isfinite(maps["HbT"]) & ~np.isfinite(maps["StO2"])).sum())
+        if n_out:
+            notes.append(f"Warning: StO₂ is left empty in {n_out} pixels ({100 * n_out / np.isfinite(maps['HbT']).sum():.2g} % of "
+                         "the fitted ones): baseline plus fitted change gives a negative HbO2 or HHb concentration there, so "
+                         "no saturation exists. The changes are too large for this model or its pathlength; the δ-P1 "
+                         "reflectance model keeps the concentrations positive.")
     results = Results(config=cfg, maps=maps, labels=labels, wavelengths=wl, band_idx=band_idx,
                       chromophores=names, M=M, pathlength=PL_out, problem=problem, reference=reference,
                       a0=problem.a0, b0=problem.b0, collinearity=coll, notes=notes, grid=grid_info,
@@ -567,7 +588,7 @@ def reference_baseline(data: HyperspectralData, cfg: Config) -> Dict[str, float]
         return {}
     band_idx, _ = select_wavelengths(data.wavelengths, cfg.spectral, common_range(chroms))
     wl = data.wavelengths[band_idx]
-    reference = build_reference(data, cfg.reference)
+    reference = build_reference(data, cfg.reference, band_idx)
     mask = build_mask(data, cfg.mask, band_idx) if reference.type == "frame" else None
     if mask is not None and not mask[slice(*reference.frames)].any():
         raise ValueError("no valid pixels remain in the reference frames.")
@@ -767,6 +788,16 @@ def _dp1_components(p: Problem, beta, b, fitted, chromophores) -> Dict[str, np.n
     return comps
 
 
+def _saturation(hbo2, hhb) -> np.ndarray:
+    """StO₂ in %, 0–100; NaN where a concentration is negative (beyond rounding) or there is no haemoglobin."""
+    rounding = 1e-6 * (np.abs(hbo2) + np.abs(hhb))
+    hbo2 = np.where((hbo2 < 0) & (hbo2 >= -rounding), 0.0, hbo2)
+    hhb = np.where((hhb < 0) & (hhb >= -rounding), 0.0, hhb)
+    total = hbo2 + hhb
+    possible = (hbo2 >= 0) & (hhb >= 0) & (total > 0)
+    return np.where(possible, 100 * hbo2 / np.where(possible, total, 1.0), np.nan)
+
+
 def _make_maps(problem: Problem, res, names, chroms, baselines, shape, mask, cfg: Config, calculated: bool = False):
     T, H, W = shape
     maps: Dict[str, np.ndarray] = {}
@@ -815,7 +846,7 @@ def _make_maps(problem: Problem, res, names, chroms, baselines, shape, mask, cfg
                 st = 100 * res["HbO2"] / (res["HbO2"] + res["HHb"])
                 put("StO2", st, "StO₂ [%]")
             else:
-                st = 100 * (bo + res["HbO2"]) / (bo + bh + res["HbO2"] + res["HHb"])
+                st = _saturation(bo + res["HbO2"], bh + res["HHb"])
                 label = (f"StO₂ [%], baseline calculated from the reference: HbO2 = {bo:.3g} mM, HHb = {bh:.3g} mM" if calculated
                          else f"StO₂ [%] assuming baseline HbO2 = {bo:g} mM, HHb = {bh:g} mM")
                 if not problem.is_dp1 and cfg.pathlength.mode == "constant":

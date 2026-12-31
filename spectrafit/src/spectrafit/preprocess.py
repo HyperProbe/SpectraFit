@@ -60,8 +60,9 @@ def build_mask(data: HyperspectralData, mask: MaskSettings, band_idx: np.ndarray
     """Pixels to fit: (T, H, W) bool."""
     T, H, W, _ = data.cube.shape
     m = np.ones((T, H, W), bool)
-    if data.valid_pixels is not None:
-        m &= data.valid_pixels
+    good = data.valid_in(band_idx)
+    if good is not None:
+        m &= good
     if mask.polygons:
         pm = polygon_mask((H, W), [_to_working_poly(data, p) for p in mask.polygons])
         m &= pm[None]
@@ -91,8 +92,10 @@ def _loaded_frames(numbers) -> str:
             if len(numbers) > 1 else f"The data has one frame ({numbers[0]}).")
 
 
-def build_reference(data: HyperspectralData, ref: ReferenceSettings) -> Reference:
+def build_reference(data: HyperspectralData, ref: ReferenceSettings, band_idx: Optional[np.ndarray] = None) -> Reference:
+    """The reference spectrum. Its pixels must have a valid reflectance in the bands `band_idx` (default: in all bands)."""
     T, H, W, B = data.cube.shape
+    good = data.valid_in(band_idx)
     t = ref.type
     numbers = data.frame_numbers  # frames are counted as in the recording, also when only some are loaded
     frame, number = 0, numbers[0]
@@ -110,7 +113,7 @@ def build_reference(data: HyperspectralData, ref: ReferenceSettings) -> Referenc
         r, c = int(np.floor(r)), int(np.floor(c))
         if not (0 <= r < H and 0 <= c < W):
             raise ValueError(f"Reference pixel {ref.pixel} lies outside the (cropped) image.")
-        if data.valid_pixels is not None and not data.valid_pixels[frame, r, c]:
+        if good is not None and not good[frame, r, c]:
             raise ValueError("The reference pixel contains invalid reflectance; choose another pixel.")
         return Reference("pixel", data.cube[frame, r, c, :].astype(float), pixel_working=(r, c),
                          description=f"Reference pixel (row {ref.pixel[0]}, col {ref.pixel[1]}), frame {number}.")
@@ -119,10 +122,12 @@ def build_reference(data: HyperspectralData, ref: ReferenceSettings) -> Referenc
             raise ValueError("Draw a reference region (at least 3 corners) or choose another reference type.")
         poly = _to_working_poly(data, ref.roi)
         m = polygon_mask((H, W), [poly])
-        if data.valid_pixels is not None:
-            m &= data.valid_pixels[frame]
         if not m.any():
             raise ValueError("The reference region contains no pixels of the (cropped) image.")
+        if good is not None:
+            m &= good[frame]
+        if not m.any():
+            raise ValueError("The reference region contains no pixels with a valid reflectance; draw another region.")
         spec = data.cube[frame][m].astype(float).mean(axis=0)
         return Reference("roi", spec, roi_working=poly,
                          description=f"Mean of {int(m.sum())} pixels in the reference region, frame {number}.")
@@ -150,14 +155,16 @@ def build_reference(data: HyperspectralData, ref: ReferenceSettings) -> Referenc
 
 
 def attenuation(data: HyperspectralData, reference: Reference, band_idx: np.ndarray,
-                frame_slice: slice = slice(None)) -> np.ndarray:
-    """−ln(R / R_ref) (or −ln R without reference) on the selected bands, shape (T', H, W, W_fit), float32."""
-    R = data.cube[frame_slice][..., band_idx]
+                frame_slice: slice = slice(None), pixel: Optional[Tuple[int, int]] = None) -> np.ndarray:
+    """−ln(R / R_ref) (or −ln R without reference) on the selected bands, shape (T', H, W, W_fit), float32.
+    With `pixel` = (row, col) only of this pixel, shape (T', 1, 1, W_fit)."""
+    rows, cols = (slice(None), slice(None)) if pixel is None else (slice(p, p + 1) for p in pixel)
+    R = data.cube[frame_slice, rows, cols][..., band_idx]
     if reference.type == "none":
         return -np.log(R)
     if reference.type == "frame":
         f0, f1 = reference.frames
-        Rref = data.cube[f0:f1][..., band_idx].mean(axis=0)
+        Rref = data.cube[f0:f1, rows, cols][..., band_idx].mean(axis=0)
         return -np.log(R / Rref[None])
     if reference.type == "file":
         lo, hi = data.wavelengths[band_idx].min(), data.wavelengths[band_idx].max()

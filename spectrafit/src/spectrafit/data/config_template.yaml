@@ -5,7 +5,7 @@
 data:
   file: my_measurement.mat      # a .mat file, an ENVI file (e.g. HELICOID raw), or a folder / pattern (*.mat) for a time series
   variable: null                # name of the cube in the file; null = automatic (prefers Ref_hyper)
-  wavelengths: null             # null = automatic; or {start: 385, step: 5}; or a variable name; or a list
+  wavelengths: null             # null = automatic; or {start: 385, step: 5}; or a variable name; or a list; or a .csv/.txt file
   axes: null                    # null = automatic; else e.g. HWB (rows, columns, bands) or HWBT (time series)
   is_reflectance: true          # false = raw counts, calibrated with the white/dark references below
   white_reference: null         # variable name in the same file, or another .mat/ENVI file; ENVI: null = whiteReference next to the data
@@ -14,13 +14,13 @@ data:
   min_reflectance: null         # zero/negative reflectance is replaced by this; null = 0.01 raw data, 0.001 reflectance
   crop: null                    # [row_start, row_stop, col_start, col_stop]
   binning: 4                    # average n×n pixels (4: 2048×2048 -> 512×512)
-  frames: null                  # time series: [start, stop] or [start, stop, step]; null = all
+  frames: null                  # time series: [start, stop] or [start, stop, step] (stop not included), or [k] for one frame; null = all
 
 reference:
   type: pixel                   # none | pixel | roi | file | frame   (none: only with model delta_p1_reflectance)
   pixel: [100, 100]             # type pixel: [row, column]
   roi: null                     # type roi: polygon [[row, col], [row, col], ...]
-  file: null                    # type file: two columns wavelength_nm, reflectance
+  file: null                    # type file: two columns wavelength_nm, reflectance; or a .npy/.mat spectrum
   frame: null                   # type frame: [k] or [start, stop]; for pixel/roi in a time series: the frame to take it from. Counted from 0 as in the recording
 
 chromophores:

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import List, Optional
 
 import numpy as np
-from qtpy.QtCore import QObject, Qt, QTimer, Signal
+from qtpy.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from qtpy.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget,
                             QDoubleSpinBox,
                             QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
@@ -29,7 +29,7 @@ from .. import dp1
 from ..config import (DELTA_P1_MODEL, LINEAR_SLOPE_MODEL, MODE_LABELS, PATHLENGTH_LABELS, PATHLENGTH_MODES,
                       REFERENCE_LABELS, REFERENCE_OFFSET_MODES, REFERENCE_TYPES, Config, DataSettings, ModelSettings,
                       PathlengthSettings, TissueSettings)
-from ..io import inspect_file, read_spectrum_file, resolve_files
+from ..io import inspect_file, is_reference_of, read_spectrum_file, resolve_files
 from ..paths import find_guide
 from ..pathlength import JACQUES_TISSUES, global_pathlength
 from ..pipeline import fresh_folder, reference_baseline
@@ -339,6 +339,8 @@ class SpectraFitWidget(QWidget):
         self._auto_refs = False  # white/dark references were filled in automatically for the current file
         self._config = Config()
         self._updating_scale = False
+        self._closed = False  # the window is gone, but a task beside it may still report back
+        self.destroyed.connect(lambda: setattr(self, "_closed", True))
 
         outer = QVBoxLayout(self)
         top = QHBoxLayout()
@@ -404,6 +406,10 @@ class SpectraFitWidget(QWidget):
         super().showEvent(event)
         if not self._height_shared:  # once; afterwards the two panels keep their proportions, or what the user chose
             self._height_shared = True
+            try:
+                self.viewer.window._qt_window.installEventFilter(self)  # see eventFilter
+            except (AttributeError, RuntimeError):  # another napari version
+                pass
             QTimer.singleShot(0, self._share_height)
 
     def _share_height(self):
@@ -840,10 +846,15 @@ class SpectraFitWidget(QWidget):
         if self.data is None:
             return self._info("Load the data first.")
         try:
-            from ..preprocess import build_reference
+            from ..preprocess import build_reference, select_wavelengths
 
             cfg = self.gather_config()
-            ref = build_reference(self.data, cfg.reference)
+            chroms = [self.library.get(n) for n in self._selected_chromophores()[0]]
+            try:
+                bands, _ = select_wavelengths(self.data.wavelengths, cfg.spectral, common_range(chroms))
+            except ValueError:  # tabs 3 and 4 are not set for this image yet: the spectrum can be shown all the same
+                bands = None
+            ref = build_reference(self.data, cfg.reference, bands)  # accepts the same pixels as the fit
         except Exception as e:
             return self._error("Reference", e)
         if ref.spectrum is None:
@@ -1102,7 +1113,6 @@ class SpectraFitWidget(QWidget):
             cols = self._dp1_sensitivities(names, chroms, wl, M, lam0, held)
             if cols is None:  # baseline tissue does not absorb everywhere: plain spectra instead
                 cols = [M[:, [k for k, n in enumerate(names) if n not in held]]]
-        fitted = [n for n in names if n not in held]  # order of the chromophore columns
         b = self.fixed_b.value() if mode == "fixed_b" else (self.b0.value() if hasattr(self, "b0") else 1.0)
         if mode == LINEAR_SLOPE_MODEL and hasattr(self, "t_a"):
             held = set(match_names(_parse_names(self.dp1_held.text()), names)[0])
@@ -1121,6 +1131,7 @@ class SpectraFitWidget(QWidget):
               and hasattr(self, "ref_offset") and self.ref_offset.isChecked()):
             cols.append(np.ones((wl.size, 1)))
         design, base_values = np.hstack(cols), self._baselines_of(names)
+        fitted = [n for n in names if n not in held]  # order of the chromophore columns; the model has set `held`
         lim = detection_limits(design) if np.all(np.isfinite(design)) else np.full(design.shape[1], np.nan)
         self.chrom_table.blockSignals(True)
         for r in range(self.chrom_table.rowCount()):
@@ -1423,9 +1434,12 @@ class SpectraFitWidget(QWidget):
                 frame = int(steps[-3]) if self.data.n_frames > 1 and len(steps) >= 3 else 0
                 T, H, W = next(iter(r.maps.values())).shape
                 frame = min(max(frame, 0), T - 1)
-                rr, rc = (int(np.floor(v)) for v in self.data.to_working(self.ref_row.value(), self.ref_col.value()))
+                ref = r.reference.pixel_working  # None when the fit used a region, a file or earlier frames
+                rr, rc = ref if ref is not None else (-1, -1)
                 if 0 <= rr < H and 0 <= rc < W:
                     curves.append((r.wavelengths, r.pixel_pathlength(frame, rr, rc), "reference pixel"))
+                else:
+                    curves.append((r.wavelengths, r.pathlength, "mean over the fitted pixels"))
                 if INSPECTED in self.viewer.layers and len(self.viewer.layers[INSPECTED].data):
                     ir, ic = (int(v) for v in self.viewer.layers[INSPECTED].data[0][-2:])
                     if 0 <= ir < H and 0 <= ic < W:
@@ -1605,6 +1619,18 @@ class SpectraFitWidget(QWidget):
         from ..pipeline import run
 
         return run(cfg, data=self.data, progress=self._emit, should_stop=lambda: self._stop)
+
+    def eventFilter(self, watched, event):
+        """Closing the program while a fit runs: ask, then stop the fit. Otherwise the program would go on invisibly
+        until the fit is done."""
+        if event.type() == QEvent.Type.Close and self._worker is not None and self.stop_button.isEnabled():
+            ok = QMessageBox.question(self, "A fit is running", "A fit is still running. Stop it and close SpectraFit?\n\n"
+                                      "The results of this fit are not saved.")
+            if ok != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return True
+            self._request_stop()
+        return super().eventFilter(watched, event)
 
     def _request_stop(self):
         self._stop = True
@@ -1814,6 +1840,8 @@ class SpectraFitWidget(QWidget):
                     return
                 self._show_map(key)
         layer = self._map_layer(key)
+        if layer is None:  # no pixel has a value: _show_map has said so
+            return
         if not self.viewer.grid.enabled:
             for other in self.viewer.layers:
                 if self._map_key(other) is not None:
@@ -1832,6 +1860,7 @@ class SpectraFitWidget(QWidget):
         data = arr if arr.shape[0] > 1 else arr[0]
         finite = data[np.isfinite(data)]
         if finite.size == 0:
+            self.status.setText(f"'{r.labels.get(key, key)}' has no values to show.")
             return
         lo, hi = np.percentile(finite, [1, 99])
         diverging = (not r.absolute and (key in r.chromophores or key in ("HbT", "diffCCO", "delta_a", "delta_b"))) \
@@ -2059,8 +2088,9 @@ class SpectraFitWidget(QWidget):
         d.file = self._data_path()
         if d.file and (Path(d.file).expanduser().exists() or not any(ch in d.file for ch in "*?[")):
             d.file = str(Path(d.file).expanduser().resolve())
-        v = self.var_combo.currentData() or self.var_combo.currentText().strip()
-        d.variable = v or None
+        typed = self.var_combo.currentText().strip()  # the field can be typed in; the list only holds what was found
+        k = self.var_combo.findText(typed, Qt.MatchFlag.MatchExactly | Qt.MatchFlag.MatchCaseSensitive)
+        d.variable = (self.var_combo.itemData(k) if k >= 0 else None) or typed or None
         ax = self.axes_combo.currentText().strip()
         d.axes = None if ax.startswith("(") or not ax else ax.upper()
         if self.wl_mode.currentData() == "startstep":
@@ -2289,8 +2319,9 @@ class SpectraFitWidget(QWidget):
             self._image_key = _source_key(resolve_files(cfg.data.file))
         except Exception:
             self._image_key = None
-        self._ref_confirmed = True
-        self._auto_refs = False
+        self._ref_confirmed = bool(cfg.reference.pixel)  # without one the fit asks for it, as for a new image
+        # filled in by the window for that recording: they go when another file is chosen
+        self._auto_refs = is_reference_of(cfg.data.white_reference, cfg.data.file)
         self.undo_crop_button.setEnabled(bool(self._crop))
         self.status.setText(f"Settings loaded from {path}. Press 'Load data' in tab 1.")
 
@@ -2426,15 +2457,18 @@ class SpectraFitWidget(QWidget):
         self.status.setText(f"{label}…")
         # Pass the error handler at creation: otherwise superqt adds its own handler that re-raises the error
         # in the window thread, which PyQt6 turns into a crash (or a duplicate napari error notification).
-        worker = create_worker(func, arg, _connect={"errored": lambda e: self._error(label, e)}, _start_thread=False)
+        worker = create_worker(func, arg, _connect={"errored": lambda e: self._closed or self._error(label, e)},
+                               _start_thread=False)
 
         def finished():
             self._worker = None
+            if self._closed:
+                return
             self.load_button.setEnabled(True)
             self.run_button.setEnabled(True)
             self.stop_button.setEnabled(False)
 
-        worker.returned.connect(on_done)
+        worker.returned.connect(lambda result: self._closed or on_done(result))
         worker.finished.connect(finished)
         self._worker = worker
         worker.start()
